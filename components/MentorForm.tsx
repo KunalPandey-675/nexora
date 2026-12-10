@@ -43,7 +43,8 @@ const formSchema = z.object({
   topic: z.string().min(1, { message: "Topic is required." }),
   voice: z.string().min(1, { message: "Voice is required." }),
   style: z.string().min(1, { message: "Style is required." }),
-  duration: z.coerce.number().min(1, { message: "Duration must be at least 1 minute." })
+  duration: z.coerce.number().min(1, { message: "Duration must be at least 1 minute." }).max(15, { message: "Duration must be at most 15 minutes." }),
+  language: z.enum(['en-IN', 'hi-IN'], { message: "Language is required." })
 })
 type FormValues = z.infer<typeof formSchema>
 const MentorForm = () => {
@@ -58,7 +59,8 @@ const MentorForm = () => {
       topic: '',
       voice: '',
       style: '',
-      duration: 20,
+      duration: 15,
+      language: 'en-IN',
     },
   })
 
@@ -201,6 +203,37 @@ const MentorForm = () => {
                     </SelectItem>
                     <SelectItem value="casual">
                       Casual
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          control={form.control}
+          name="language"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>Language</FormLabel>
+              <FormControl>
+                <Select
+                  onValueChange={field.onChange}
+                  value={field.value}
+                  defaultValue={field.value}
+                >
+                  <SelectTrigger className="input">
+                    <SelectValue
+                      placeholder="Select language"
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="en-IN">
+                      English (India)
+                    </SelectItem>
+                    <SelectItem value="hi-IN">
+                      हिंदी (Hindi)
                     </SelectItem>
                   </SelectContent>
                 </Select>

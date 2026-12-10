@@ -12,7 +12,8 @@ const CreateMentorSchema = z.object({
     topic: z.string().min(1, "Topic is required").max(200, "Topic must be at most 200 characters"),
     voice: z.string().min(1, "Voice is required"),
     style: z.string().min(1, "Style is required"),
-    duration: z.number().int().min(1, "Duration must be at least 1 minute").max(480, "Duration must be at most 8 hours"),
+    duration: z.number().int().min(1, "Duration must be at least 1 minute").max(15, "Duration must be at most 15 minutes"),
+    language: z.enum(['en-IN', 'hi-IN'], { message: "Language must be either en-IN or hi-IN" })
 });
 
 const GetAllMentorsSchema = z.object({

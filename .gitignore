@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+#docs folder (but allow VOICE.md for migration tracking)
+/docs
+!/docs/VOICE.md
