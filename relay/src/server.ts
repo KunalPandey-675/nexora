@@ -3,6 +3,7 @@
 import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { verifyClerkToken } from './clerk';
+import { SessionRunner } from './SessionRunner';
 import { logger } from './logger';
 import dotenv from 'dotenv';
 
@@ -52,16 +53,21 @@ wss.on('connection', async (ws: WebSocket, req) => {
     const { userId } = await verifyClerkToken(token);
     logger.info('WebSocket connection authenticated', { userId });
 
+    // Create session runner
+    const session = new SessionRunner(ws, userId);
+
     ws.on('message', (data) => {
-      logger.debug('Message received', { userId, size: data.length });
+      session.handleMessage(data);
     });
 
     ws.on('close', () => {
       logger.info('WebSocket connection closed', { userId });
+      session.handleClose();
     });
 
     ws.on('error', (error) => {
       logger.error('WebSocket error', error, { userId });
+      session.handleClose();
     });
 
   } catch (error) {
