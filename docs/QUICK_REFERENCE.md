@@ -52,17 +52,23 @@ Route protection lives in `proxy.ts` (Clerk `clerkMiddleware` +
 
 ## Subscription plans
 
-Resolved in `lib/actions/mentor.actions.ts` via Clerk `auth().has`:
+Plan definitions live in `lib/plans.ts`; Clerk entitlements are resolved in
+`lib/planServer.ts` (`pro_learner` -> Pro, `core_learner` / legacy
+`10_mentor_limit` -> Core, everything else -> Basic).
 
-| Plan | Mentor limit |
-|---|---|
-| `pro_learner` (Pro Learner) | Unlimited |
-| `3_mentor_limit` feature | 3 mentors |
-| `10_mentor_limit` feature | 10 mentors |
-| No matching plan/feature | 0 mentors (upgrade required) |
+| Plan | Mentors | Conversations | Unlocked extras |
+|---|---|---|---|
+| Basic Plan (free) | 2 | 3 / calendar month (UTC), max 2 per mentor | AI session recaps |
+| Core Learner | 5 | Unlimited | Saved history/transcripts, AI quizzes, monthly report |
+| Pro Learner | Unlimited | Unlimited | Everything in Core + full performance dashboard |
 
-The limit is enforced both on `/mentor/new-mentor` (UI) and inside
-`createMentor` (server-side, cannot be bypassed).
+- Monthly conversations are counted from `session_history` rows created in the
+  current UTC calendar month with status `active`, `completed`, `expired` (plus
+  fresh `reserved` holds); `cancelled`/`refunded`/`legacy` do not count.
+- The navbar pill shows remaining mentor slots and conversations via
+  `getUsageSummary()`.
+- Limits are enforced server-side in `createMentor`, `startMentorSession`, and
+  the feature-gated actions; the UI only mirrors them.
 
 ## Server actions
 
@@ -76,8 +82,25 @@ The limit is enforced both on `/mentor/new-mentor` (UI) and inside
 | `addToSessionHistory(mentorId)` | Required | Records a completed session, 20/min |
 | `getUserSessions(limit)` | Required | Current user's recent sessions |
 | `getUserMentors()` | Required | Current user's created mentors |
-| `getUserPlan()` | Optional | Returns plan name and `isFinal` |
-| `newMentorPermissions()` | Required | True if the user can create another mentor |
+| `getUserPlan()` | Optional | Returns plan name, tier and `isFinal` |
+| `newMentorPermissions()` | Required | Returns mentor capacity (`mentorLimit`, `mentorsUsed`, `remaining`, `canCreate`) |
+| `getUsageSummary()` | Optional | Plan + remaining mentors/conversations for the navbar |
+
+`lib/actions/session.actions.ts`:
+
+| Action | Auth | Notes |
+|---|---|---|
+| `getMentorAllowance(mentorId)` | Required | Plan-aware monthly/per-mentor remaining counts |
+| `getSessionTranscript(sessionId)` | Required (Core+) | `upgrade_required` on Basic |
+| `getSessionSummary(sessionId)` | Required | AI recap (all plans, cached) |
+| `getSessionQuiz(sessionId)` | Required (Core+) | 5-MCQ quiz, `upgrade_required` on Basic |
+
+`lib/actions/insights.actions.ts`:
+
+| Action | Auth | Notes |
+|---|---|---|
+| `getMonthlyReport()` | Required (Core+) | Current-month learning report |
+| `getPerformanceStats()` | Required (Pro) | All-time stats and subject breakdown |
 | `addBookmark(mentorId)` / `removeBookmark(mentorId)` | Required | 30/min |
 | `getBookmarkedMentors()` / `getBookmarkedMentorIds()` | Required | Current user's bookmarks |
 

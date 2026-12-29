@@ -1,5 +1,6 @@
 import { getMentor, getMentorReviews } from "@/lib/actions/mentor.actions";
-import { getMentorRemainingPlays, getPastSessions } from "@/lib/actions/session.actions";
+import { getMentorAllowance, getPastSessions } from "@/lib/actions/session.actions";
+import { getCurrentPlan } from "@/lib/planServer";
 import { currentUser } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 import MentorComponent from "@/components/MentorComponent";
@@ -18,11 +19,12 @@ async function MentorSessionContent({ id, sessionParam }: { id: string; sessionP
   const user = await currentUser();
   if (!user) redirect('/sign-in');
 
-  const [mentor, remainingPlays, pastSessions, reviews] = await Promise.all([
+  const [mentor, allowance, pastSessions, reviews, plan] = await Promise.all([
     getMentor(id),
-    getMentorRemainingPlays(id),
+    getMentorAllowance(id),
     getPastSessions(id),
     getMentorReviews(id),
+    getCurrentPlan(),
   ]);
 
   if (!mentor) redirect('/mentor');
@@ -68,10 +70,16 @@ async function MentorSessionContent({ id, sessionParam }: { id: string; sessionP
         mentorId={id}
         userName={user.firstName!}
         userImage={user.imageUrl!}
-        remainingPlays={remainingPlays}
+        allowance={allowance}
       />
 
-      <PastSessions mentorName={name} sessions={pastSessions} initialSessionId={sessionParam} />
+      <PastSessions
+        mentorName={name}
+        sessions={pastSessions}
+        initialSessionId={sessionParam}
+        canViewTranscript={plan.features.saveHistory}
+        canTakeQuiz={plan.features.inlineQuiz}
+      />
 
       {reviews.length > 0 && (
         <section className="rounded-border p-5 sm:p-6">

@@ -7,10 +7,10 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion"
-import { Badge } from "@/components/ui/badge"
+import PlanBadge from "@/components/PlanBadge"
 import { getBookmarkedMentors, getBookmarkedMentorIds, getUserMentors, getUserSessions, getUserPlan } from "@/lib/actions/mentor.actions"
 import { currentUser } from "@clerk/nextjs/server"
-import { BookAudio, CircleCheckBig, Sparkles } from "lucide-react"
+import { BookAudio, CircleCheckBig } from "lucide-react"
 import Image from "next/image"
 import Link from "next/link"
 import { redirect } from "next/navigation"
@@ -52,13 +52,7 @@ async function ProfileContent() {
               {user.emailAddresses[0].emailAddress}
             </p>
             <div className="flex items-center gap-2 mt-1">
-              <Badge
-                variant={plan.name === 'Pro Learner' ? 'default' : 'secondary'}
-                className={plan.name === 'Pro Learner' ? 'bg-cta-gold text-black border-0' : ''}
-              >
-                {plan.name === 'Pro Learner' && <Sparkles size={10} />}
-                {plan.name}
-              </Badge>
+              <PlanBadge tier={plan.tier} name={plan.name} />
               {!plan.isFinal && (
                 <Link
                   href="/subscriptions"

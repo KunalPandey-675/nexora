@@ -7,6 +7,8 @@ import { z } from "zod";
 import { enforceRateLimit } from "../rateLimit";
 import { headers } from "next/headers";
 import { IdSchema, STYLES, SUBJECTS, VOICES, sanitizeSearchTerm } from "../validation";
+import { getCurrentPlan } from "../planServer";
+import { getMentorCapacityForUser, getUsageSummaryForUser } from "../quotaServer";
 
 // Validation schemas
 const CreateMentorSchema = z.object({
@@ -59,38 +61,6 @@ const attachStats = async <T extends { id: string }>(supabase: SupabaseClient, m
     }
 };
 
-/**
- * Plan/subscription check shared by the create page and the create action.
- * Returns true when the user is allowed to create another mentor.
- */
-const hasMentorCapacity = async (userId: string): Promise<boolean> => {
-    const { has } = await auth();
-
-    if (has({ plan: 'pro_learner' })) {
-        return true;
-    }
-
-    let limit = 0;
-    if (has({ feature: '3_mentor_limit' })) {
-        limit = 3;
-    } else if (has({ feature: '10_mentor_limit' })) {
-        limit = 10;
-    }
-
-    const supabase = createSupabaseClient();
-    const { count, error } = await supabase
-        .from('mentors')
-        .select('id', { count: 'exact', head: true })
-        .eq('author', userId);
-
-    if (error) {
-        errorLogger.error('Failed to count user mentors', error, { userId });
-        throw new Error("Unable to verify your plan limits. Please try again.");
-    }
-
-    return (count ?? 0) < limit;
-};
-
 export const createMentor = async (formData: CreateMentor) => {
     try {
         const { userId: author } = await auth();
@@ -104,12 +74,14 @@ export const createMentor = async (formData: CreateMentor) => {
         const validatedData = CreateMentorSchema.parse(formData);
 
         // Enforce subscription limits server-side; the create page only hides the form.
-        const canCreate = await hasMentorCapacity(author);
-        if (!canCreate) {
-            throw new Error("You've reached your mentor limit. Upgrade your plan to create more mentors.");
+        const supabase = createSupabaseClient();
+        const capacity = await getMentorCapacityForUser(author, supabase);
+        if (!capacity.canCreate) {
+            throw new Error(
+                `You've reached your ${capacity.planName} limit of ${capacity.mentorLimit} mentors. Upgrade your plan to create more mentors.`
+            );
         }
 
-        const supabase = createSupabaseClient();
         const { data, error } = await supabase
             .from('mentors')
             .insert({ ...validatedData, author })
@@ -332,21 +304,12 @@ export const getUserMentors = async () => {
 }
 
 export const getUserPlan = async () => {
-    const { userId, has } = await auth()
-    if (!userId) {
-        return { name: 'Basic Plan', isFinal: false }
-    }
-
-    if (has({ plan: 'pro_learner' })) {
-        return { name: 'Pro Learner', isFinal: true }
-    } else if (has({ plan: 'core_learner' })) {
-        return { name: 'Core Learner', isFinal: false }
-    } else {
-        return { name: 'Basic Plan', isFinal: false }
-    }
+    const plan = await getCurrentPlan()
+    return { name: plan.name, tier: plan.tier, isFinal: plan.isFinal }
 }
 
-export const newMentorPermissions = async () => {
+/** Mentor capacity for the create page (limit, used, remaining, whether creation is allowed). */
+export const newMentorPermissions = async (): Promise<MentorCapacityInfo> => {
     try {
         const { userId } = await auth()
 
@@ -355,10 +318,22 @@ export const newMentorPermissions = async () => {
             throw new Error("You must be logged in to check mentor permissions");
         }
 
-        return await hasMentorCapacity(userId);
+        return await getMentorCapacityForUser(userId);
     } catch (error) {
         errorLogger.error('Error in newMentorPermissions action', error instanceof Error ? error : new Error(String(error)));
         throw error instanceof Error ? error : new Error("Unable to check your plan limits. Please try again.");
+    }
+}
+
+/** Plan + remaining mentors/conversations for the navbar counters. */
+export const getUsageSummary = async (): Promise<UsageSummary | null> => {
+    try {
+        const { userId } = await auth();
+        if (!userId) return null;
+        return await getUsageSummaryForUser(userId);
+    } catch (error) {
+        errorLogger.error('Error in getUsageSummary action', error instanceof Error ? error : new Error(String(error)));
+        return null;
     }
 }
 

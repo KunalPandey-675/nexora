@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { cn } from "@/lib/utils";
 import { vapi } from "@/lib/vapi.sdk";
 import Image from "next/image";
@@ -9,9 +10,9 @@ import Lottie, { LottieRefCurrentProps } from "lottie-react";
 import soundwaves from '@/constants/soundwaves.json'
 import { startMentorSession } from "@/lib/actions/voice.actions";
 import { activateSession, cancelSession, completeSession, refundSession } from "@/lib/actions/session.actions";
-import { BookAudio, Timer } from 'lucide-react';
+import { BookAudio, Infinity as InfinityIcon, Timer } from 'lucide-react';
 import { errorLogger } from '@/lib/errorLogger';
-import { MAX_PLAYS_PER_MENTOR, formatClock } from '@/lib/sessionConfig';
+import { USAGE_CHANGED_EVENT, formatClock } from '@/lib/sessionConfig';
 import ReviewDialog from '@/components/ReviewDialog';
 
 enum CallStatus {
@@ -21,14 +22,14 @@ enum CallStatus {
     FINISHED = 'FINISHED',
 }
 
-const MentorComponent = ({ mentorId, name, userName, userImage, duration, remainingPlays: initialRemainingPlays }: MentorComponentProps) => {
+const MentorComponent = ({ mentorId, name, userName, userImage, duration, allowance: initialAllowance }: MentorComponentProps) => {
     const router = useRouter();
     const [callStatus, setCallStatus] = useState(CallStatus.INACTIVE);
     const [isSpeaking, setIsSpeaking] = useState(false);
     const [isMuted, setIsMuted] = useState(false);
     const [messages, setMessages] = useState<SavedMessage[]>([]);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
-    const [playsRemaining, setPlaysRemaining] = useState(initialRemainingPlays);
+    const [allowance, setAllowance] = useState<SessionAllowance>(initialAllowance);
     const [deadline, setDeadline] = useState<number | null>(null);
     const [totalSeconds, setTotalSeconds] = useState(Math.max(1, duration) * 60);
     const [now, setNow] = useState<number>(() => Date.now());
@@ -43,6 +44,13 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
     const hadErrorRef = useRef(false);
     const finalizeStartedRef = useRef(false);
     const milestonesRef = useRef({ half: false, wrap: false });
+
+    const applyAllowance = useCallback((next: SessionAllowance) => {
+        setAllowance(next);
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event(USAGE_CHANGED_EVENT));
+        }
+    }, []);
 
     useEffect(() => {
         if (lottieRef) {
@@ -72,7 +80,7 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
                 if (!current) {
                     if (pending) {
                         const result = await cancelSession(pending.id);
-                        if (result.ok) setPlaysRemaining(result.remaining);
+                        if (result.ok) applyAllowance(result.allowance);
                     }
                     return;
                 }
@@ -80,14 +88,14 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
                 // Connected, but ended due to an internal error: refund the play.
                 if (hadErrorRef.current) {
                     const result = await refundSession(current.id);
-                    if (result.ok) setPlaysRemaining(result.remaining);
+                    if (result.ok) applyAllowance(result.allowance);
                     setErrorMessage('The session ended unexpectedly, so your session credit was restored.');
                     return;
                 }
 
                 const result = await completeSession(current.id, messagesRef.current);
                 if (result.ok) {
-                    setPlaysRemaining(result.remaining);
+                    applyAllowance(result.allowance);
                     setReviewSessionId(current.id);
                     router.refresh();
                 } else {
@@ -123,7 +131,7 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
                 setNow(Date.now());
                 setDeadline(localDeadline);
                 setCallStatus(CallStatus.ACTIVE);
-                setPlaysRemaining(result.remaining);
+                applyAllowance(result.allowance);
             } catch (error) {
                 errorLogger.error('Failed to activate mentor session', error instanceof Error ? error : new Error(String(error)), { mentorId });
                 hadErrorRef.current = true;
@@ -191,7 +199,7 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
             vapi.off('call-start-progress', onStartProgress);
             vapi.off('call-start-failed', onStartFailed);
         }
-    }, [mentorId, name, router]);
+    }, [mentorId, name, router, applyAllowance]);
 
     // Tick the countdown while a session is active.
     useEffect(() => {
@@ -274,7 +282,7 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
             }
 
             pendingRef.current = { id: result.sessionId };
-            setPlaysRemaining(result.remaining);
+            applyAllowance(result.allowance);
             setTotalSeconds(Math.max(1, duration) * 60);
 
             try {
@@ -285,7 +293,7 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
                 if (pending) {
                     pendingRef.current = null;
                     const cancelled = await cancelSession(pending.id).catch(() => null);
-                    if (cancelled?.ok) setPlaysRemaining(cancelled.remaining);
+                    if (cancelled?.ok) applyAllowance(cancelled.allowance);
                 }
                 throw error;
             }
@@ -301,7 +309,15 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
         vapi.stop()
     }
 
-    const noPlaysLeft = playsRemaining <= 0 && callStatus !== CallStatus.ACTIVE;
+    const monthlyEmpty =
+        !allowance.unlimited &&
+        allowance.monthlyLimit !== null &&
+        (allowance.monthlyRemaining ?? 0) <= 0;
+    const mentorEmpty =
+        !allowance.unlimited &&
+        allowance.perMentorLimit !== null &&
+        (allowance.perMentorRemaining ?? 0) <= 0;
+    const noPlaysLeft = (monthlyEmpty || mentorEmpty) && callStatus !== CallStatus.ACTIVE;
     const timePercent = remainingSeconds !== null && totalSeconds > 0
         ? Math.max(0, Math.min(100, (remainingSeconds / totalSeconds) * 100))
         : 0;
@@ -368,7 +384,9 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
                             : callStatus === CallStatus.CONNECTING
                                 ? 'Connecting...'
                                 : noPlaysLeft
-                                    ? 'No sessions left'
+                                    ? monthlyEmpty
+                                        ? 'Monthly limit reached'
+                                        : 'No sessions left'
                                     : 'Start Session'
                         }
                     </button>
@@ -408,11 +426,28 @@ const MentorComponent = ({ mentorId, name, userName, userImage, duration, remain
                     </p>
                 </div>
             ) : callStatus !== CallStatus.CONNECTING && (
-                <p className="text-center text-xs font-medium text-text-tertiary">
-                    {playsRemaining > 0
-                        ? `${playsRemaining} of ${MAX_PLAYS_PER_MENTOR} sessions left with this mentor`
-                        : `You've used both sessions with this mentor`}
-                </p>
+                allowance.unlimited ? (
+                    <p className="flex items-center justify-center gap-1.5 text-center text-xs font-medium text-text-tertiary">
+                        <InfinityIcon className="size-3.5 text-accent-blue" aria-hidden />
+                        Unlimited conversations on {allowance.planName}
+                    </p>
+                ) : (
+                    <div className="flex flex-col items-center gap-1.5 text-center">
+                        <p className="text-xs font-medium text-text-tertiary">
+                            {allowance.monthlyRemaining} of {allowance.monthlyLimit} conversations left this month
+                            <span className="mx-1.5" aria-hidden>·</span>
+                            {allowance.perMentorRemaining} of {allowance.perMentorLimit} with this mentor
+                        </p>
+                        {noPlaysLeft && (
+                            <Link
+                                href="/subscriptions"
+                                className="text-xs font-semibold text-accent-blue underline-offset-2 hover:underline"
+                            >
+                                Upgrade for unlimited conversations
+                            </Link>
+                        )}
+                    </div>
+                )
             )}
 
             {errorMessage && (

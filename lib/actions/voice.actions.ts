@@ -5,23 +5,21 @@ import { configureAssistant } from "../utils";
 import { errorLogger } from "../errorLogger";
 import { checkRateLimit } from "../rateLimit";
 import { IdSchema, STYLES, SUBJECTS, VOICES, sanitizePromptText } from "../validation";
-import { MAX_PLAYS_PER_MENTOR, countUsedSessions, remainingPlays } from "../sessionConfig";
+import { countSessionsInMonth, getCalendarMonthStart } from "../sessionConfig";
+import { buildSessionAllowance, isUnlimitedPlan } from "../plans";
+import { getCurrentPlan } from "../planServer";
+import { loadQuotaRows } from "../quotaServer";
 
 const VAPI_WEB_CALL_URL = "https://api.vapi.ai/call/web";
 
 type SupabaseClient = ReturnType<typeof createSupabaseClient>;
 
-const loadPlayRows = async (supabase: SupabaseClient, userId: string, mentorId: string) => {
-    const { data, error } = await supabase
-        .from("session_history")
-        .select("id, status, created_at")
-        .eq("user_id", userId)
-        .eq("mentor_id", mentorId)
-        .in("status", ["reserved", "active", "completed", "expired"]);
-
-    if (error) throw error;
-    return (data ?? []) as { id: string; status: string; created_at: string }[];
-};
+// Quota errors share one shape so the UI can show the upgrade CTA for both limits.
+const quotaError = (
+    planName: string,
+    code: "monthly_limit" | "mentor_limit",
+    error: string
+): StartMentorSessionResult => ({ ok: false, code, error: `${error} (${planName})` });
 
 /**
  * Creates a Vapi web call server-side with the private API key and returns only
@@ -84,10 +82,30 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
             return { ok: false, error: "Voice sessions are temporarily unavailable. Please try again later." };
         }
 
-        // ---- play quota -----------------------------------------------------
-        const existingRows = await loadPlayRows(supabase, userId, mentor.id);
-        if (countUsedSessions(existingRows) >= MAX_PLAYS_PER_MENTOR) {
-            return { ok: false, error: `You've used all ${MAX_PLAYS_PER_MENTOR} sessions with this mentor.` };
+        // ---- conversation quota (Basic Plan: 3/month total, 2 per mentor) ---
+        const plan = await getCurrentPlan();
+        let quotaRows = isUnlimitedPlan(plan) ? [] : await loadQuotaRows(supabase, userId);
+        if (!isUnlimitedPlan(plan)) {
+            const monthStart = getCalendarMonthStart();
+            const monthlyUsed = countSessionsInMonth(quotaRows, monthStart);
+            const mentorUsed = countSessionsInMonth(
+                quotaRows.filter((row) => row.mentor_id === mentor.id),
+                monthStart
+            );
+            if (plan.monthlyConversations !== null && monthlyUsed >= plan.monthlyConversations) {
+                return quotaError(
+                    plan.name,
+                    "monthly_limit",
+                    `You've used all ${plan.monthlyConversations} conversations this month. Upgrade to Core Learner for unlimited conversations.`
+                );
+            }
+            if (plan.perMentorPlays !== null && mentorUsed >= plan.perMentorPlays) {
+                return quotaError(
+                    plan.name,
+                    "mentor_limit",
+                    `You've used all ${plan.perMentorPlays} sessions with this mentor. Upgrade for unlimited conversations.`
+                );
+            }
         }
 
         const rawDuration = Number(mentor.duration);
@@ -110,12 +128,36 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
         }
         reservedId = reserved.id as string;
 
-        // Re-count after inserting so two parallel starts can never exceed the cap.
-        const rowsAfterReserve = await loadPlayRows(supabase, userId, mentor.id);
-        const usedNow = countUsedSessions(rowsAfterReserve);
-        if (usedNow > MAX_PLAYS_PER_MENTOR) {
-            await cancelReservation();
-            return { ok: false, error: `You've used all ${MAX_PLAYS_PER_MENTOR} sessions with this mentor.` };
+        // Re-count after inserting so two parallel starts can never exceed a cap.
+        // The newly inserted reservation counts as used, so only `> limit` is rejected.
+        let allowance: SessionAllowance;
+        if (isUnlimitedPlan(plan)) {
+            allowance = buildSessionAllowance(plan, [], mentor.id);
+        } else {
+            quotaRows = await loadQuotaRows(supabase, userId);
+            const monthStartNow = getCalendarMonthStart();
+            const monthlyUsedNow = countSessionsInMonth(quotaRows, monthStartNow);
+            const mentorUsedNow = countSessionsInMonth(
+                quotaRows.filter((row) => row.mentor_id === mentor.id),
+                monthStartNow
+            );
+            if (plan.monthlyConversations !== null && monthlyUsedNow > plan.monthlyConversations) {
+                await cancelReservation();
+                return quotaError(
+                    plan.name,
+                    "monthly_limit",
+                    `You've used all ${plan.monthlyConversations} conversations this month. Upgrade to Core Learner for unlimited conversations.`
+                );
+            }
+            if (plan.perMentorPlays !== null && mentorUsedNow > plan.perMentorPlays) {
+                await cancelReservation();
+                return quotaError(
+                    plan.name,
+                    "mentor_limit",
+                    `You've used all ${plan.perMentorPlays} sessions with this mentor. Upgrade for unlimited conversations.`
+                );
+            }
+            allowance = buildSessionAllowance(plan, quotaRows, mentor.id);
         }
 
         // Legacy rows may contain values outside the current enums; fall back safely.
@@ -168,7 +210,7 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
         return {
             ok: true,
             sessionId: reservedId,
-            remaining: remainingPlays(usedNow),
+            allowance,
             webCall: {
                 id: call.id,
                 webCallUrl,
