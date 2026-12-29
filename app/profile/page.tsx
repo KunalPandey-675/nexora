@@ -21,10 +21,10 @@ async function ProfileContent() {
   if (!user) redirect('/sign-in')
 
   const [mentors, sessionHistory, bookmarkedMentors, bookmarkedIds, plan] = await Promise.all([
-    getUserMentors(user.id),
-    getUserSessions(user.id),
-    getBookmarkedMentors(user.id),
-    getBookmarkedMentorIds(user.id),
+    getUserMentors(),
+    getUserSessions(),
+    getBookmarkedMentors(),
+    getBookmarkedMentorIds(),
     getUserPlan(),
   ])
 

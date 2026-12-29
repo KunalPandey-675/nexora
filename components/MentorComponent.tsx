@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react'
-import { cn, configureAssistant } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { vapi } from "@/lib/vapi.sdk";
 import Image from "next/image";
 import Lottie, { LottieRefCurrentProps } from "lottie-react";
 import soundwaves from '@/constants/soundwaves.json'
 import { addToSessionHistory } from "@/lib/actions/mentor.actions";
+import { startMentorSession } from "@/lib/actions/voice.actions";
 import { BookAudio } from 'lucide-react';
 import { errorLogger } from '@/lib/errorLogger';
 
@@ -17,11 +18,12 @@ enum CallStatus {
     FINISHED = 'FINISHED',
 }
 
-const MentorComponent = ({ mentorId, subject, topic, name, userName, userImage, style, voice }: MentorComponentProps) => {
+const MentorComponent = ({ mentorId, name, userName, userImage }: MentorComponentProps) => {
     const [callStatus, setCallStatus] = useState<CallStatus>(CallStatus.INACTIVE);
     const [isSpeaking, setIsSpeaking] = useState(false);
     const [isMuted, setIsMuted] = useState(false);
     const [messages, setMessages] = useState<SavedMessage[]>([]);
+    const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
     const lottieRef = useRef<LottieRefCurrentProps>(null);
 
@@ -40,7 +42,9 @@ const MentorComponent = ({ mentorId, subject, topic, name, userName, userImage, 
 
         const onCallEnd = () => {
             setCallStatus(CallStatus.FINISHED);
-            addToSessionHistory(mentorId)
+            addToSessionHistory(mentorId).catch((error) => {
+                errorLogger.error('Failed to record session history', error instanceof Error ? error : new Error(String(error)), { mentorId });
+            });
         }
 
         const onMessage = (message: Message) => {
@@ -54,7 +58,25 @@ const MentorComponent = ({ mentorId, subject, topic, name, userName, userImage, 
         const onSpeechEnd = () => setIsSpeaking(false);
 
         const onError = (error: Error) => {
-            errorLogger.error('Vapi AI error during mentor session', error, { mentorId, mentorName: name });
+            let details = '';
+            try {
+                details = typeof error === 'string' ? error : JSON.stringify(error);
+            } catch {
+                details = String(error);
+            }
+            errorLogger.error('Vapi AI error during mentor session', error instanceof Error ? error : new Error(details), { mentorId, mentorName: name, details });
+            setErrorMessage('Voice session error. Please try again.');
+            setCallStatus(CallStatus.FINISHED);
+        };
+
+        const onStartProgress = (event: { stage: string; status: string; metadata?: Record<string, unknown> }) => {
+            console.log('[vapi] start-progress:', event.stage, event.status, event.metadata ?? '');
+        };
+
+        const onStartFailed = (event: { stage: string; error: string; context?: Record<string, unknown> }) => {
+            console.error('[vapi] call-start-failed:', event);
+            setErrorMessage('Could not start the voice session. Please try again.');
+            setCallStatus(CallStatus.FINISHED);
         };
 
         vapi.on('call-start', onCallStart);
@@ -63,6 +85,8 @@ const MentorComponent = ({ mentorId, subject, topic, name, userName, userImage, 
         vapi.on('error', onError);
         vapi.on('speech-start', onSpeechStart);
         vapi.on('speech-end', onSpeechEnd);
+        vapi.on('call-start-progress', onStartProgress);
+        vapi.on('call-start-failed', onStartFailed);
 
         return () => {
             vapi.off('call-start', onCallStart);
@@ -71,8 +95,10 @@ const MentorComponent = ({ mentorId, subject, topic, name, userName, userImage, 
             vapi.off('error', onError);
             vapi.off('speech-start', onSpeechStart);
             vapi.off('speech-end', onSpeechEnd);
+            vapi.off('call-start-progress', onStartProgress);
+            vapi.off('call-start-failed', onStartFailed);
         }
-    }, []);
+    }, [mentorId, name]);
 
     const toggleMicrophone = () => {
         const isMuted = vapi.isMuted();
@@ -81,16 +107,25 @@ const MentorComponent = ({ mentorId, subject, topic, name, userName, userImage, 
     }
 
     const handleCall = async () => {
+        setErrorMessage(null)
         setCallStatus(CallStatus.CONNECTING)
 
-        const assistantOverrides = {
-            variableValues: { subject, topic, style },
-            clientMessages: ["transcript"],
-            serverMessages: [],
-        }
+        try {
+            // The call (and its assistant config) is created server-side; the browser
+            // only receives short-lived join details, never a Vapi API key.
+            const result = await startMentorSession(mentorId);
+            if (!result.ok) {
+                setErrorMessage(result.error);
+                setCallStatus(CallStatus.FINISHED);
+                return;
+            }
 
-        // @ts-expect-error
-        vapi.start(configureAssistant(voice, style), assistantOverrides)
+            await vapi.reconnect(result.webCall as Parameters<typeof vapi.reconnect>[0]);
+        } catch (error) {
+            errorLogger.error('Failed to start voice session', error instanceof Error ? error : new Error(String(error)), { mentorId });
+            setErrorMessage('Unable to start the voice session. Please try again.');
+            setCallStatus(CallStatus.FINISHED);
+        }
     }
 
     const handleDisconnect = () => {
@@ -156,6 +191,12 @@ const MentorComponent = ({ mentorId, subject, topic, name, userName, userImage, 
                     </button>
                 </div>
             </section>
+
+            {errorMessage && (
+                <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm break-words text-red-600">
+                    Voice session error: {errorMessage}
+                </p>
+            )}
 
             {/* Transcript */}
             <section className="transcript">

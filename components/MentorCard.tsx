@@ -4,7 +4,6 @@ import { Bookmark, Bookmark as BookmarkFilled, Clock, Loader2 } from "lucide-rea
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { addBookmark, removeBookmark } from "@/lib/actions/mentor.actions";
 import { toast } from "sonner";
 interface MentorDetail {
@@ -24,7 +23,6 @@ interface MentorCardProps {
 import { useState } from "react";
 
 const MentorCard = ({ details, bookmarked: initialBookmarked = false }: MentorCardProps) => {
-  const pathname = usePathname();
   const [bookmarked, setBookmarked] = useState(initialBookmarked);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -32,10 +30,10 @@ const MentorCard = ({ details, bookmarked: initialBookmarked = false }: MentorCa
     setIsLoading(true);
     try {
       if (bookmarked) {
-        await removeBookmark(details.id, pathname);
+        await removeBookmark(details.id);
         toast.success("Removed from bookmarks");
       } else {
-        await addBookmark(details.id, pathname);
+        await addBookmark(details.id);
         toast.success("Added to bookmarks");
       }
       setBookmarked((prev) => !prev);

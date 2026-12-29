@@ -6,8 +6,8 @@ import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { DashboardSectionSkeleton } from "@/components/skeletons";
 
-async function RecentSessionsSection({ userId }: { userId: string }) {
-  const recentSessionMentors = await getUserSessions(userId, 10);
+async function RecentSessionsSection() {
+  const recentSessionMentors = await getUserSessions(10);
 
   return (
     <section className="animate-fade-in-up animate-delay-100">
@@ -26,7 +26,7 @@ const Page = async () => {
         <main>
             <Cta />
             <Suspense fallback={<DashboardSectionSkeleton />}>
-              <RecentSessionsSection userId={userId} />
+              <RecentSessionsSection />
             </Suspense>
         </main >
     )

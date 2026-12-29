@@ -132,8 +132,8 @@ NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY=your_supabase_publishable_key
 
-# Vapi AI
-NEXT_PUBLIC_VAPI_WEB_TOKEN=your_vapi_web_token
+# Vapi AI (private server-only key — never prefix with NEXT_PUBLIC_)
+VAPI_API_KEY=your_vapi_private_api_key
 ```
 
 ### Running the App
