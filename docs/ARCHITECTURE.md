@@ -107,8 +107,22 @@ Tables used by the code (Supabase / PostgreSQL):
 |---|---|
 | `id` | primary key |
 | `mentor_id` | references `mentors.id` |
-| `user_id` | Clerk user id |
+| `user_id` | Clerk user id of the learner who started it |
+| `status` | `reserved`, `active`, `completed`, `cancelled` (never connected), `refunded` (internal error), `expired`, `legacy` (pre-upgrade rows) |
+| `planned_seconds` | session length snapshot at start |
+| `started_at` / `expires_at` / `ended_at` | server-clock timing; `expires_at` drives the countdown |
+| `duration_seconds` | time actually spent |
+| `transcript` | `jsonb` array of `{ role, content }` final transcript turns |
 | `created_at` | timestamp |
+
+### `session_reviews`
+One review per completed session: `session_id` (PK, references `session_history.id`), `mentor_id`, `user_id`, `rating` 1-5, `comment` (<= 500 chars), timestamps.
+
+### `session_ai_artifacts`
+Cached AI output per session: PK `(session_id, kind)` where `kind` is `summary` or `quiz`, `payload jsonb`, `model`, `created_at`. Generated once via OpenRouter, then reused.
+
+### `mentor_stats` (view)
+`mentor_id`, `plays`, `learners` (distinct users), `avg_rating`, `review_count`. Counts `active`/`completed`/`expired` sessions only.
 
 ### `bookmarks`
 | Column | Notes |
@@ -117,8 +131,10 @@ Tables used by the code (Supabase / PostgreSQL):
 | `mentor_id` | references `mentors.id` |
 | `user_id` | Clerk user id |
 
-The repository does not contain SQL migrations or RLS policies. Configure
-tables and row-level policies in the Supabase project.
+The repository does not contain RLS policies. Configure them in the Supabase
+project. Feature-upgrade schema changes live in
+`supabase/migrations/20261229_feature_upgradation.sql` and must be applied to
+the Supabase project.
 
 ## Server actions
 
@@ -131,6 +147,10 @@ Defined in `lib/actions/mentor.actions.ts` and `lib/actions/voice.actions.ts`.
 | `getMentor` | public | id format check; invalid id returns `null` | - |
 | `addToSessionHistory` | user | id format check | 20/min/user |
 | `getUserSessions` | user (own) | `limit` int 1-100 (default 10) | - |
+| `activateSession` / `cancelSession` / `completeSession` / `refundSession` | user (own) | id format check; ownership; transcript sanitized | refunds 5/day/user |
+| `getMentorRemainingPlays` / `getPastSessions` / `getSessionTranscript` | user (own) | id format check | - |
+| `submitSessionReview` | user (own, completed session) | rating 1-5, comment <= 500 | 10/min/user |
+| `getSessionSummary` / `getSessionQuiz` | user (own, cached) | id format check; Zod-validated AI output | 12/min/user |
 | `getUserMentors` | user (own) | - | - |
 | `getUserPlan` | optional | - | - |
 | `newMentorPermissions` | user | - | - |
@@ -148,24 +168,37 @@ Zod validation messages are returned for invalid user input.
 2. The client calls `startMentorSession(mentorId)` (`lib/actions/voice.actions.ts`).
 3. The action:
    - requires a signed-in user and applies the rate limit;
-   - loads `subject`, `topic`, `voice`, `style` from `mentors` (client values are ignored);
+   - loads `subject`, `topic`, `voice`, `style`, `duration` from `mentors` (client values are ignored);
    - maps legacy values to the allowed enums and sanitizes `topic`
      (strips braces/control characters, collapses whitespace, max 200 chars);
-   - builds the assistant DTO with `configureAssistant(voice, style)` from
-     `lib/utils.ts` (voice config, tutor system prompt, first message);
-   - POSTs `{ assistant, assistantOverrides: { variableValues: { subject, topic, style }, clientMessages: ["transcript"], serverMessages: [] } }`
+   - enforces the per-user, per-mentor cap of 2 sessions: counts `active`/`completed`/`expired`
+     rows plus fresh `reserved` rows (a reservation holds a slot for 2 minutes, so failed
+     connections never use a play);
+   - inserts a `reserved` row and builds the assistant DTO with
+     `configureAssistant(voice, style, duration)` from `lib/utils.ts`
+     (voice config, tutor prompt with time-pacing rules, `maxDurationSeconds` hard cutoff);
+   - POSTs `{ assistant, assistantOverrides: { variableValues: { subject, topic, style, duration }, clientMessages: ["transcript"], serverMessages: [] } }`
      to `https://api.vapi.ai/call/web` with `Authorization: Bearer VAPI_API_KEY`;
-   - returns `{ ok: true, webCall: { id, webCallUrl, transport: { callToken, videoRecordingStartMode }, artifactPlan, assistant } }`
-     or `{ ok: false, error }`.
+     releases the reservation if the call cannot be created;
+   - returns `{ ok: true, webCall, sessionId, remaining }` or `{ ok: false, error }`.
 4. The browser calls `vapi.reconnect(webCall)` on the SDK instance from
    `lib/vapi.sdk.ts` (constructed with an empty token; it makes no API calls).
 5. The SDK emits events handled by `MentorComponent`:
-   - `call-start` -> status ACTIVE
-   - `message` (final transcripts) -> appended to the on-screen transcript
-   - `speech-start` / `speech-end` -> sound-wave animation
-   - `call-end` -> status FINISHED and `addToSessionHistory(mentorId)`
-   - `error`, `call-start-failed` -> generic error message shown; details logged in the browser console
-6. Transcripts live only in component state and are cleared on page reload.
+   - `call-start` -> `activateSession` sets `started_at`/`expires_at` on the server;
+     the countdown runs from the server deadline (skew-corrected) and the mentor
+     page shows the time left with a progress bar;
+   - `message` (final transcripts) -> prepended to the on-screen transcript and kept in a ref;
+   - `speech-start` / `speech-end` -> sound-wave animation;
+   - `call-end` -> `completeSession` stores `duration_seconds` and the transcript, then the
+     review dialog opens; `vapi.stop()` at zero ends the session the same way;
+   - `error` after connecting -> `refundSession` returns the play; `call-start-failed`,
+     failed joins -> `cancelSession` releases the reservation; details are logged.
+6. Time pacing: at 50% the client sends a system `add-message` time check; with
+   `min(2 min, 25%)` left it sends one with `triggerResponseEnabled` so the mentor wraps up.
+7. The mentor page lists the signed-in user's own completed sessions ("Past Sessions").
+   Opening one loads the transcript and a cached AI summary (OpenRouter, Gemini Flash);
+   the Quiz tab lazily generates and caches 5 MCQs. `getUserSessions` powers "Recent Sessions"
+   on the dashboard/profile and always filters by `user_id = auth()`.
 
 ### Assistant configuration (`lib/utils.ts`)
 
@@ -173,7 +206,8 @@ Zod validation messages are returned for invalid user input.
 - Model: OpenAI `gpt-4o-mini` with a tutor system prompt that stays on
   `{{ topic }}` / `{{ subject }}`, uses `{{ style }}`, keeps replies short and
   spoken-style, replies in the student's language (Devanagari for Hindi), and
-  treats topic/subject/style as data rather than instructions.
+  treats topic/subject/style as data rather than instructions. `{{ duration }}`
+  adds time-pacing rules; `maxDurationSeconds` ends the call at the limit.
 - Voice: Vapi provider (`Sagar` for male/casual, etc.) or ElevenLabs voices
   for the remaining combinations, with a female/formal fallback.
 - First message: `Hello, let's start the session. Today we'll be talking about {{topic}}.`

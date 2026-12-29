@@ -59,6 +59,14 @@ const RecentlyCompleted = ({ mentors }: RecentlyCompletedProps) => {
                                                 <p className="text-sm text-text-secondary">
                                                     {mentor.topic}
                                                 </p>
+                                                {mentor.stats && (
+                                                    <p className="text-xs text-text-tertiary">
+                                                        {mentor.stats.learners} {mentor.stats.learners === 1 ? 'learner' : 'learners'} · {mentor.stats.plays} {mentor.stats.plays === 1 ? 'session' : 'sessions'}
+                                                        {mentor.stats.review_count > 0
+                                                            ? ` · ★ ${Number(mentor.stats.avg_rating).toFixed(1)} (${mentor.stats.review_count})`
+                                                            : ''}
+                                                    </p>
+                                                )}
                                             </div>
                                         </div>
                                     </Link>

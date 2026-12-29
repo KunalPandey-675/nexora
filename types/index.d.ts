@@ -5,6 +5,13 @@
 //   accountId: string;
 // };
 
+interface MentorStats {
+  plays: number;
+  learners: number;
+  avg_rating: number;
+  review_count: number;
+}
+
 type Mentor = Models.DocumentList<Models.Document> & {
   $id: string;
   name: string;
@@ -12,6 +19,7 @@ type Mentor = Models.DocumentList<Models.Document> & {
   topic: string;
   duration: number;
   bookmarked: boolean;
+  stats?: MentorStats;
 };
 
 interface CreateMentor {
@@ -95,8 +103,68 @@ interface VapiWebCallResponse {
 }
 
 type StartMentorSessionResult =
-  | { ok: true; webCall: VapiWebCallInfo }
+  | { ok: true; webCall: VapiWebCallInfo; sessionId: string; remaining: number }
   | { ok: false; error: string };
+
+type SessionActionResult =
+  | { ok: true; remaining: number }
+  | { ok: false; error: string };
+
+type ActivateSessionResult =
+  | { ok: true; expiresAt: string; serverNow: string; durationSeconds: number; remaining: number }
+  | { ok: false; error: string };
+
+type SessionTranscriptMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+interface SessionSummary {
+  overview: string;
+  keyPoints: string[];
+  terms: { term: string; definition: string }[];
+  nextSteps: string[];
+}
+
+interface SessionQuizQuestion {
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+interface SessionQuiz {
+  questions: SessionQuizQuestion[];
+}
+
+type AiResult<T> =
+  | { ok: true; data: T; cached: boolean }
+  | { ok: false; error: string };
+
+interface PastSessionItem {
+  id: string;
+  created_at: string;
+  duration_seconds: number | null;
+  planned_seconds: number | null;
+  rating: number | null;
+}
+
+interface SessionHistoryItem {
+  id: string;
+  created_at: string;
+  duration_seconds: number | null;
+  planned_seconds: number | null;
+  status: string;
+  rating: number | null;
+  hasTranscript: boolean;
+  mentor: {
+    id: string;
+    name: string;
+    topic: string;
+    subject: string;
+    duration: number;
+  } | null;
+}
 
 interface MentorComponentProps {
   mentorId: string;
@@ -107,4 +175,6 @@ interface MentorComponentProps {
   userImage: string;
   voice: string;
   style: string;
+  duration: number;
+  remainingPlays: number;
 }

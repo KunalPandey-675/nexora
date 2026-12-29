@@ -1,5 +1,6 @@
 import RecentlyCompleted from "@/components/RecentlyCompleted"
 import RecentlyCreated from "@/components/RecentlyCreated"
+import RecentSessions from "@/components/RecentSessions"
 import {
   Accordion,
   AccordionContent,
@@ -22,11 +23,15 @@ async function ProfileContent() {
 
   const [mentors, sessionHistory, bookmarkedMentors, bookmarkedIds, plan] = await Promise.all([
     getUserMentors(),
-    getUserSessions(),
+    getUserSessions(100),
     getBookmarkedMentors(),
     getBookmarkedMentorIds(),
     getUserPlan(),
   ])
+
+  const completedCount = sessionHistory.filter(
+    (session) => session.status === 'completed' || session.status === 'legacy'
+  ).length
 
   return (
     <>
@@ -69,7 +74,7 @@ async function ProfileContent() {
           <div className="border border-border-subtle rounded-2xl p-4 gap-2 flex flex-col h-fit bg-surface-raised shadow-[0_1px_3px_rgba(0,0,0,0.04)] min-w-30">
             <div className="flex gap-2 items-center text-accent-blue">
               <CircleCheckBig size={16} />
-              <p className="text-xl font-bold text-text-primary">{sessionHistory.length}</p>
+              <p className="text-xl font-bold text-text-primary">{completedCount}</p>
             </div>
             <div className="text-xs text-text-tertiary font-medium">Completed</div>
           </div>
@@ -86,7 +91,7 @@ async function ProfileContent() {
         <AccordionItem value="recent" className="border-border-subtle">
           <AccordionTrigger className="text-xl font-semibold text-text-primary hover:no-underline">Recent Sessions</AccordionTrigger>
           <AccordionContent>
-            <RecentlyCompleted mentors={sessionHistory} />
+            <RecentSessions sessions={sessionHistory} limit={10} />
           </AccordionContent>
         </AccordionItem>
         <AccordionItem value="mentors" className="border-border-subtle">
