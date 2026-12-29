@@ -43,3 +43,4 @@ docs/INTERVIEW_PREPARATION.md
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+supabase/migrations/20261229_feature_upgradation.sql

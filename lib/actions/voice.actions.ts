@@ -5,19 +5,50 @@ import { configureAssistant } from "../utils";
 import { errorLogger } from "../errorLogger";
 import { checkRateLimit } from "../rateLimit";
 import { IdSchema, STYLES, SUBJECTS, VOICES, sanitizePromptText } from "../validation";
+import { MAX_PLAYS_PER_MENTOR, countUsedSessions, remainingPlays } from "../sessionConfig";
 
 const VAPI_WEB_CALL_URL = "https://api.vapi.ai/call/web";
+
+type SupabaseClient = ReturnType<typeof createSupabaseClient>;
+
+const loadPlayRows = async (supabase: SupabaseClient, userId: string, mentorId: string) => {
+    const { data, error } = await supabase
+        .from("session_history")
+        .select("id, status, created_at")
+        .eq("user_id", userId)
+        .eq("mentor_id", mentorId)
+        .in("status", ["reserved", "active", "completed", "expired"]);
+
+    if (error) throw error;
+    return (data ?? []) as { id: string; status: string; created_at: string }[];
+};
 
 /**
  * Creates a Vapi web call server-side with the private API key and returns only
  * the short-lived join details the browser needs.
  *
- * Keeping the key and the assistant configuration on the server means the
- * client cannot start calls with arbitrary prompts/voices or read the key.
+ * Also reserves one of the user's plays for this mentor. The reservation holds a
+ * slot while the call connects; activateSession consumes it and cancelSession
+ * releases it if the connection never succeeds.
  */
 export const startMentorSession = async (mentorId: string): Promise<StartMentorSessionResult> => {
+    let reservedId: string | null = null;
+    let supabase: SupabaseClient | null = null;
+    let userId = "";
+
+    const cancelReservation = async () => {
+        if (!reservedId || !supabase) return;
+        try {
+            await supabase.from("session_history").update({ status: "cancelled" }).eq("id", reservedId);
+        } catch (error) {
+            errorLogger.error("Failed to release session reservation", error instanceof Error ? error : new Error(String(error)), { sessionId: reservedId });
+        }
+        reservedId = null;
+    };
+
     try {
-        const { userId } = await auth();
+        const authResult = await auth();
+        userId = authResult.userId ?? "";
         if (!userId) {
             return { ok: false, error: "You must be signed in to start a session." };
         }
@@ -31,10 +62,10 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
             return { ok: false, error: "Invalid mentor." };
         }
 
-        const supabase = createSupabaseClient();
+        supabase = createSupabaseClient();
         const { data: mentor, error } = await supabase
             .from("mentors")
-            .select("id, subject, topic, voice, style")
+            .select("id, subject, topic, voice, style, duration")
             .eq("id", parsedId.data)
             .maybeSingle();
 
@@ -53,13 +84,47 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
             return { ok: false, error: "Voice sessions are temporarily unavailable. Please try again later." };
         }
 
+        // ---- play quota -----------------------------------------------------
+        const existingRows = await loadPlayRows(supabase, userId, mentor.id);
+        if (countUsedSessions(existingRows) >= MAX_PLAYS_PER_MENTOR) {
+            return { ok: false, error: `You've used all ${MAX_PLAYS_PER_MENTOR} sessions with this mentor.` };
+        }
+
+        const rawDuration = Number(mentor.duration);
+        const durationMinutes = Number.isFinite(rawDuration) ? Math.min(480, Math.max(1, Math.round(rawDuration))) : 10;
+
+        const { data: reserved, error: reserveError } = await supabase
+            .from("session_history")
+            .insert({
+                mentor_id: mentor.id,
+                user_id: userId,
+                status: "reserved",
+                planned_seconds: durationMinutes * 60,
+            })
+            .select("id")
+            .single();
+
+        if (reserveError || !reserved) {
+            errorLogger.error("Failed to reserve mentor session", reserveError ?? new Error("No data returned"), { mentorId: mentor.id, userId });
+            return { ok: false, error: "Unable to start the voice session. Please try again." };
+        }
+        reservedId = reserved.id as string;
+
+        // Re-count after inserting so two parallel starts can never exceed the cap.
+        const rowsAfterReserve = await loadPlayRows(supabase, userId, mentor.id);
+        const usedNow = countUsedSessions(rowsAfterReserve);
+        if (usedNow > MAX_PLAYS_PER_MENTOR) {
+            await cancelReservation();
+            return { ok: false, error: `You've used all ${MAX_PLAYS_PER_MENTOR} sessions with this mentor.` };
+        }
+
         // Legacy rows may contain values outside the current enums; fall back safely.
         const subject = (SUBJECTS as readonly string[]).includes(mentor.subject) ? mentor.subject : "other";
         const style = (STYLES as readonly string[]).includes(mentor.style) ? mentor.style : "casual";
         const voice = (VOICES as readonly string[]).includes(mentor.voice) ? mentor.voice : "female";
         const topic = sanitizePromptText(mentor.topic ?? "", 200) || "general learning";
 
-        const assistant = configureAssistant(voice, style);
+        const assistant = configureAssistant(voice, style, durationMinutes);
 
         const response = await fetch(VAPI_WEB_CALL_URL, {
             method: "POST",
@@ -70,7 +135,7 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
             body: JSON.stringify({
                 assistant,
                 assistantOverrides: {
-                    variableValues: { subject, topic, style },
+                    variableValues: { subject, topic, style, duration: String(durationMinutes) },
                     clientMessages: ["transcript"],
                     serverMessages: [],
                 },
@@ -85,6 +150,7 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
                 body: responseText.slice(0, 500),
                 mentorId: mentor.id,
             });
+            await cancelReservation();
             return { ok: false, error: "Unable to start the voice session. Please try again." };
         }
 
@@ -95,11 +161,14 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
                 mentorId: mentor.id,
                 callId: call?.id,
             });
+            await cancelReservation();
             return { ok: false, error: "Unable to start the voice session. Please try again." };
         }
 
         return {
             ok: true,
+            sessionId: reservedId,
+            remaining: remainingPlays(usedNow),
             webCall: {
                 id: call.id,
                 webCallUrl,
@@ -116,7 +185,8 @@ export const startMentorSession = async (mentorId: string): Promise<StartMentorS
             },
         };
     } catch (error) {
-        errorLogger.error("Error in startMentorSession action", error instanceof Error ? error : new Error(String(error)), { mentorId });
+        errorLogger.error("Error in startMentorSession action", error instanceof Error ? error : new Error(String(error)), { mentorId, userId });
+        await cancelReservation();
         return { ok: false, error: "Unable to start the voice session. Please try again." };
     }
 };
