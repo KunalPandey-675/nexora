@@ -4,33 +4,80 @@ import { createSupabaseClient } from "../supabase";
 import { revalidatePath } from "next/cache";
 import { errorLogger } from "../errorLogger";
 import { z } from "zod";
+import { enforceRateLimit } from "../rateLimit";
+import { headers } from "next/headers";
+import { IdSchema, STYLES, SUBJECTS, VOICES, sanitizeSearchTerm } from "../validation";
 
 // Validation schemas
 const CreateMentorSchema = z.object({
-    name: z.string().min(2, "Mentor name must be at least 2 characters").max(100, "Mentor name must be at most 100 characters"),
-    subject: z.string().min(1, "Subject is required").max(50, "Subject must be at most 50 characters"),
-    topic: z.string().min(1, "Topic is required").max(200, "Topic must be at most 200 characters"),
-    voice: z.string().min(1, "Voice is required"),
-    style: z.string().min(1, "Style is required"),
+    name: z.string().trim().min(2, "Mentor name must be at least 2 characters").max(100, "Mentor name must be at most 100 characters"),
+    subject: z.enum(SUBJECTS, "Invalid subject"),
+    topic: z.string().trim().min(1, "Topic is required").max(200, "Topic must be at most 200 characters"),
+    voice: z.enum(VOICES, "Invalid voice"),
+    style: z.enum(STYLES, "Invalid teaching style"),
     duration: z.number().int().min(1, "Duration must be at least 1 minute").max(480, "Duration must be at most 8 hours"),
 });
 
 const GetAllMentorsSchema = z.object({
     limit: z.number().int().min(1).max(100).optional().default(10),
-    page: z.number().int().min(1).optional().default(1),
+    page: z.number().int().min(1).max(10_000).optional().default(1),
     subject: z.union([z.string(), z.array(z.string())]).optional(),
     topic: z.union([z.string(), z.array(z.string())]).optional(),
 });
 
+const firstString = (value: string | string[] | undefined): string | undefined => {
+    const raw = Array.isArray(value) ? value[0] : value;
+    return raw ? raw : undefined;
+};
+
+/**
+ * Plan/subscription check shared by the create page and the create action.
+ * Returns true when the user is allowed to create another mentor.
+ */
+const hasMentorCapacity = async (userId: string): Promise<boolean> => {
+    const { has } = await auth();
+
+    if (has({ plan: 'pro_learner' })) {
+        return true;
+    }
+
+    let limit = 0;
+    if (has({ feature: '3_mentor_limit' })) {
+        limit = 3;
+    } else if (has({ feature: '10_mentor_limit' })) {
+        limit = 10;
+    }
+
+    const supabase = createSupabaseClient();
+    const { count, error } = await supabase
+        .from('mentors')
+        .select('id', { count: 'exact', head: true })
+        .eq('author', userId);
+
+    if (error) {
+        errorLogger.error('Failed to count user mentors', error, { userId });
+        throw new Error("Unable to verify your plan limits. Please try again.");
+    }
+
+    return (count ?? 0) < limit;
+};
+
 export const createMentor = async (formData: CreateMentor) => {
     try {
-        // Validate input
-        const validatedData = CreateMentorSchema.parse(formData);
-
         const { userId: author } = await auth();
         if (!author) {
-            errorLogger.error('Unauthorized: No user ID found in auth', undefined, { action: 'createMentor' });
+            errorLogger.warn('Unauthorized createMentor attempt', { action: 'createMentor' });
             throw new Error("You must be logged in to create a mentor");
+        }
+
+        enforceRateLimit(`createMentor:${author}`, 10, 60_000);
+
+        const validatedData = CreateMentorSchema.parse(formData);
+
+        // Enforce subscription limits server-side; the create page only hides the form.
+        const canCreate = await hasMentorCapacity(author);
+        if (!canCreate) {
+            throw new Error("You've reached your mentor limit. Upgrade your plan to create more mentors.");
         }
 
         const supabase = createSupabaseClient();
@@ -39,44 +86,50 @@ export const createMentor = async (formData: CreateMentor) => {
             .insert({ ...validatedData, author })
             .select()
 
-        if (error || !data) {
-            errorLogger.error('Failed to create mentor in database', error || new Error('No data returned'), { validatedData, author });
-            throw new Error(error?.message || "Failed to create a mentor");
+        if (error || !data || !data[0]) {
+            errorLogger.error('Failed to create mentor in database', error || new Error('No data returned'), { author });
+            throw new Error("Failed to create a mentor. Please try again.");
         }
 
         errorLogger.info('Mentor created successfully', { mentorId: data[0].id, author });
+        revalidatePath('/mentor');
         return data[0];
     } catch (error) {
         if (error instanceof z.ZodError) {
             const errorMessages = error.issues.map(issue => issue.message).join(', ');
-            errorLogger.error('Validation error in createMentor', new Error(error.message), { errors: error.issues, formData });
+            errorLogger.warn('Validation error in createMentor', { errors: error.issues });
             throw new Error(`Validation failed: ${errorMessages}`);
         }
-        errorLogger.error('Error in createMentor action', error instanceof Error ? error : new Error(String(error)), { formData });
-        throw error;
+        errorLogger.error('Error in createMentor action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to create a mentor. Please try again.");
     }
 }
+
 export const getAllMentors = async ({ limit = 10, page = 1, subject, topic }: GetAllMentors) => {
     try {
-        // Validate input
         const validatedParams = GetAllMentorsSchema.parse({ limit, page, subject, topic });
 
+        // Public library; cap request rate per client IP as a best-effort DoS guard.
+        const requestHeaders = await headers();
+        const ip = requestHeaders.get("x-forwarded-for")?.split(",")[0]?.trim() || "anonymous";
+        enforceRateLimit(`getAllMentors:${ip}`, 120, 60_000);
+
         const supabase = createSupabaseClient();
+        const subjectTerm = sanitizeSearchTerm(firstString(validatedParams.subject) ?? "");
+        const topicTerm = sanitizeSearchTerm(firstString(validatedParams.topic) ?? "");
 
         let query = supabase.from('mentors').select();
 
-        if (validatedParams.subject && validatedParams.topic) {
-            const subjectStr = Array.isArray(validatedParams.subject) ? validatedParams.subject[0] : validatedParams.subject;
-            const topicStr = Array.isArray(validatedParams.topic) ? validatedParams.topic[0] : validatedParams.topic;
-            query = query.ilike('subject', `%${subjectStr}%`)
-                .or(`topic.ilike.%${topicStr}%,name.ilike.%${topicStr}%`)
-        } else if (validatedParams.subject) {
-            const subjectStr = Array.isArray(validatedParams.subject) ? validatedParams.subject[0] : validatedParams.subject;
-            query = query.ilike('subject', `%${subjectStr}%`)
-        } else if (validatedParams.topic) {
-            const topicStr = Array.isArray(validatedParams.topic) ? validatedParams.topic[0] : validatedParams.topic;
-            query = query.or(`topic.ilike.%${topicStr}%,name.ilike.%${topicStr}%`)
+        if (subjectTerm && topicTerm) {
+            query = query
+                .ilike('subject', `%${subjectTerm}%`)
+                .or(`topic.ilike.%${topicTerm}%,name.ilike.%${topicTerm}%`);
+        } else if (subjectTerm) {
+            query = query.ilike('subject', `%${subjectTerm}%`);
+        } else if (topicTerm) {
+            query = query.or(`topic.ilike.%${topicTerm}%,name.ilike.%${topicTerm}%`);
         }
+
         query = query.order('created_at', { ascending: false });
         query = query.range((validatedParams.page - 1) * validatedParams.limit, validatedParams.page * validatedParams.limit - 1);
 
@@ -84,38 +137,42 @@ export const getAllMentors = async ({ limit = 10, page = 1, subject, topic }: Ge
 
         if (error) {
             errorLogger.error('Failed to fetch mentors', error, { validatedParams });
-            throw new Error(error.message);
+            throw new Error("Failed to load mentors. Please try again.");
         }
 
-        return mentors;
+        return mentors ?? [];
     } catch (error) {
         if (error instanceof z.ZodError) {
             const errorMessages = error.issues.map(issue => issue.message).join(', ');
-            errorLogger.error('Validation error in getAllMentors', new Error(error.message), { errors: error.issues, params: { limit, page, subject, topic } });
+            errorLogger.warn('Validation error in getAllMentors', { errors: error.issues });
             throw new Error(`Invalid parameters: ${errorMessages}`);
         }
-        errorLogger.error('Error in getAllMentors action', error instanceof Error ? error : new Error(String(error)), { limit, page, subject, topic });
-        throw error;
+        errorLogger.error('Error in getAllMentors action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to load mentors. Please try again.");
     }
 }
 
 export const getMentor = async (id: string) => {
     try {
+        const parsedId = IdSchema.safeParse(id);
+        if (!parsedId.success) return null;
+        const validId = parsedId.data;
         const supabase = createSupabaseClient()
         const { data, error } = await supabase
             .from('mentors')
             .select()
-            .eq("id", id)
-        
+            .eq("id", validId)
+            .maybeSingle()
+
         if (error) {
-            errorLogger.error('Failed to fetch mentor', error, { mentorId: id });
-            throw new Error(error.message);
+            errorLogger.error('Failed to fetch mentor', error, { mentorId: validId });
+            throw new Error("Failed to load mentor. Please try again.");
         }
 
-        return data?.[0]
+        return data ?? null;
     } catch (error) {
         errorLogger.error('Error in getMentor action', error instanceof Error ? error : new Error(String(error)), { mentorId: id });
-        throw error;
+        throw error instanceof Error ? error : new Error("Failed to load mentor. Please try again.");
     }
 }
 
@@ -123,80 +180,90 @@ export const addToSessionHistory = async (mentorId: string) => {
     try {
         const { userId } = await auth();
         if (!userId) {
-            errorLogger.error('Unauthorized: No user ID found in auth', undefined, { action: 'addToSessionHistory', mentorId });
+            errorLogger.warn('Unauthorized addToSessionHistory attempt', { action: 'addToSessionHistory' });
             throw new Error("You must be logged in to save session history");
         }
 
+        const parsedMentorId = IdSchema.safeParse(mentorId);
+        if (!parsedMentorId.success) throw new Error("Invalid mentor id");
+        const validMentorId = parsedMentorId.data;
+        enforceRateLimit(`sessionHistory:${userId}`, 20, 60_000);
+
         const supabase = createSupabaseClient()
         const { data, error } = await supabase.from('session_history').insert({
-            mentor_id: mentorId,
+            mentor_id: validMentorId,
             user_id: userId,
         })
-        
+
         if (error) {
-            errorLogger.error('Failed to add session to history', error, { mentorId, userId });
-            throw new Error(error.message);
+            errorLogger.error('Failed to add session to history', error, { mentorId: validMentorId, userId });
+            throw new Error("Failed to save session history. Please try again.");
         }
 
         return data;
     } catch (error) {
-        errorLogger.error('Error in addToSessionHistory action', error instanceof Error ? error : new Error(String(error)), { mentorId });
-        throw error;
+        errorLogger.error('Error in addToSessionHistory action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to save session history. Please try again.");
     }
 }
 
-export const getRecentSessions = async (limit = 10) => {
+/** Always scoped to the signed-in user — never accepts a client-supplied user id. */
+export const getUserSessions = async (limit = 10) => {
     try {
-        const supabase = createSupabaseClient()
-        const { data, error } = await supabase.from("session_history").select(`mentors:mentor_id(*)`).order('created_at', { ascending: false }).limit(limit)
-        
-        if (error) {
-            errorLogger.error('Failed to fetch recent sessions', error, { limit });
-            throw new Error(error.message);
+        const { userId } = await auth();
+        if (!userId) {
+            throw new Error("You must be logged in to view session history");
         }
 
-        return data.map(({ mentors }) => mentors)
-    } catch (error) {
-        errorLogger.error('Error in getRecentSessions action', error instanceof Error ? error : new Error(String(error)), { limit });
-        throw error;
-    }
-}
-
-export const getUserSessions = async (userId: string, limit = 10) => {
-    try {
+        const safeLimit = z.number().int().min(1).max(100).parse(limit);
         const supabase = createSupabaseClient()
-        const { data, error } = await supabase.from("session_history").select(`mentors:mentor_id(*)`).eq('user_id', userId).order('created_at', { ascending: false }).limit(limit)
-        
+        const { data, error } = await supabase
+            .from("session_history")
+            .select(`mentors:mentor_id(*)`)
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(safeLimit)
+
         if (error) {
-            errorLogger.error('Failed to fetch user sessions', error, { userId, limit });
-            throw new Error(error.message);
+            errorLogger.error('Failed to fetch user sessions', error, { userId, limit: safeLimit });
+            throw new Error("Failed to load session history. Please try again.");
         }
 
-        return data.map(({ mentors }) => mentors)
+        return (data ?? []).map(({ mentors }) => mentors).filter(Boolean);
     } catch (error) {
-        errorLogger.error('Error in getUserSessions action', error instanceof Error ? error : new Error(String(error)), { userId, limit });
-        throw error;
+        errorLogger.error('Error in getUserSessions action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to load session history. Please try again.");
     }
 }
-export const getUserMentors = async (userId: string) => {
+
+/** Always scoped to the signed-in user — never accepts a client-supplied user id. */
+export const getUserMentors = async () => {
     try {
+        const { userId } = await auth();
+        if (!userId) {
+            throw new Error("You must be logged in to view your mentors");
+        }
+
         const supabase = createSupabaseClient()
-        const { data, error } = await supabase.from("mentors").select().eq('author', userId)
-        
+        const { data, error } = await supabase.from("mentors").select().eq('author', userId).order('created_at', { ascending: false })
+
         if (error) {
             errorLogger.error('Failed to fetch user mentors', error, { userId });
-            throw new Error(error.message);
+            throw new Error("Failed to load your mentors. Please try again.");
         }
 
-        return data;
+        return data ?? [];
     } catch (error) {
-        errorLogger.error('Error in getUserMentors action', error instanceof Error ? error : new Error(String(error)), { userId });
-        throw error;
+        errorLogger.error('Error in getUserMentors action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to load your mentors. Please try again.");
     }
 }
 
 export const getUserPlan = async () => {
-    const { has } = await auth()
+    const { userId, has } = await auth()
+    if (!userId) {
+        return { name: 'Basic Plan', isFinal: false }
+    }
 
     if (has({ plan: 'pro_learner' })) {
         return { name: 'Pro Learner', isFinal: true }
@@ -209,136 +276,135 @@ export const getUserPlan = async () => {
 
 export const newMentorPermissions = async () => {
     try {
-        const { userId, has } = await auth()
-        
+        const { userId } = await auth()
+
         if (!userId) {
-            errorLogger.error('Unauthorized: No user ID found in auth', undefined, { action: 'newMentorPermissions' });
+            errorLogger.warn('Unauthorized newMentorPermissions attempt', { action: 'newMentorPermissions' });
             throw new Error("You must be logged in to check mentor permissions");
         }
 
-        const supabase = createSupabaseClient()
-
-        let limit = 0
-        if (has({ plan: 'pro_learner' })) {
-            return true
-        } else if (has({ feature: '3_mentor_limit' })) {
-            limit = 3
-        } else if (has({ feature: '10_mentor_limit' })) {
-            limit = 10
-        }
-
-        const { data, error } = await supabase.from('mentors').select('id', { count: 'exact' }).eq('author', userId)
-
-        if (error) {
-            errorLogger.error('Failed to check mentor count', error, { userId });
-            throw new Error(error.message);
-        }
-
-        const mentorCount = data?.length
-
-        if (mentorCount >= limit) {
-            return false
-        } else {
-            return true
-        }
+        return await hasMentorCapacity(userId);
     } catch (error) {
         errorLogger.error('Error in newMentorPermissions action', error instanceof Error ? error : new Error(String(error)));
-        throw error;
+        throw error instanceof Error ? error : new Error("Unable to check your plan limits. Please try again.");
     }
 }
 
-
-export const addBookmark = async (mentorId: string, path: string) => {
+export const addBookmark = async (mentorId: string) => {
     try {
         const { userId } = await auth();
         if (!userId) {
-            errorLogger.error('Unauthorized: No user ID found in auth', undefined, { action: 'addBookmark', mentorId });
+            errorLogger.warn('Unauthorized addBookmark attempt', { action: 'addBookmark' });
             throw new Error("You must be logged in to bookmark a mentor");
         }
 
+        const parsedMentorId = IdSchema.safeParse(mentorId);
+        if (!parsedMentorId.success) throw new Error("Invalid mentor id");
+        const validMentorId = parsedMentorId.data;
+        enforceRateLimit(`bookmark:${userId}`, 30, 60_000);
+
         const supabase = createSupabaseClient();
         const { data, error } = await supabase.from("bookmarks").insert({
-            mentor_id: mentorId,
+            mentor_id: validMentorId,
             user_id: userId,
         });
-        
+
         if (error) {
-            errorLogger.error('Failed to add bookmark', error, { mentorId, userId });
-            throw new Error(error.message);
+            errorLogger.error('Failed to add bookmark', error, { mentorId: validMentorId, userId });
+            throw new Error("Failed to add bookmark. Please try again.");
         }
 
-        revalidatePath(path);
+        revalidatePath('/mentor');
+        revalidatePath('/profile');
         return data;
     } catch (error) {
-        errorLogger.error('Error in addBookmark action', error instanceof Error ? error : new Error(String(error)), { mentorId });
-        throw error;
+        errorLogger.error('Error in addBookmark action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to add bookmark. Please try again.");
     }
 };
 
-export const removeBookmark = async (mentorId: string, path: string) => {
+export const removeBookmark = async (mentorId: string) => {
     try {
         const { userId } = await auth();
         if (!userId) {
-            errorLogger.error('Unauthorized: No user ID found in auth', undefined, { action: 'removeBookmark', mentorId });
+            errorLogger.warn('Unauthorized removeBookmark attempt', { action: 'removeBookmark' });
             throw new Error("You must be logged in to remove bookmarks");
         }
+
+        const parsedMentorId = IdSchema.safeParse(mentorId);
+        if (!parsedMentorId.success) throw new Error("Invalid mentor id");
+        const validMentorId = parsedMentorId.data;
+        enforceRateLimit(`bookmark:${userId}`, 30, 60_000);
 
         const supabase = createSupabaseClient();
         const { data, error } = await supabase
             .from("bookmarks")
             .delete()
-            .eq("mentor_id", mentorId)
+            .eq("mentor_id", validMentorId)
             .eq("user_id", userId);
-        
+
         if (error) {
-            errorLogger.error('Failed to remove bookmark', error, { mentorId, userId });
-            throw new Error(error.message);
+            errorLogger.error('Failed to remove bookmark', error, { mentorId: validMentorId, userId });
+            throw new Error("Failed to remove bookmark. Please try again.");
         }
 
-        revalidatePath(path);
+        revalidatePath('/mentor');
+        revalidatePath('/profile');
         return data;
     } catch (error) {
-        errorLogger.error('Error in removeBookmark action', error instanceof Error ? error : new Error(String(error)), { mentorId });
-        throw error;
+        errorLogger.error('Error in removeBookmark action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to remove bookmark. Please try again.");
     }
 };
 
-export const getBookmarkedMentors = async (userId: string) => {
+/** Always scoped to the signed-in user — never accepts a client-supplied user id. */
+export const getBookmarkedMentors = async () => {
     try {
+        const { userId } = await auth();
+        if (!userId) {
+            throw new Error("You must be logged in to view bookmarks");
+        }
+
         const supabase = createSupabaseClient();
         const { data, error } = await supabase
             .from("bookmarks")
             .select(`mentors:mentor_id (*)`)
             .eq("user_id", userId);
-        
+
         if (error) {
             errorLogger.error('Failed to fetch bookmarked mentors', error, { userId });
-            throw new Error(error.message);
+            throw new Error("Failed to load bookmarks. Please try again.");
         }
 
-        return data.map(({ mentors }) => mentors);
+        return (data ?? []).map(({ mentors }) => mentors).filter(Boolean);
     } catch (error) {
-        errorLogger.error('Error in getBookmarkedMentors action', error instanceof Error ? error : new Error(String(error)), { userId });
-        throw error;
+        errorLogger.error('Error in getBookmarkedMentors action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to load bookmarks. Please try again.");
     }
 };
 
-export const getBookmarkedMentorIds = async (userId: string): Promise<string[]> => {
+/** Always scoped to the signed-in user — never accepts a client-supplied user id. */
+export const getBookmarkedMentorIds = async (): Promise<string[]> => {
     try {
+        const { userId } = await auth();
+        if (!userId) {
+            return [];
+        }
+
         const supabase = createSupabaseClient();
         const { data, error } = await supabase
             .from("bookmarks")
             .select("mentor_id")
             .eq("user_id", userId);
-        
+
         if (error) {
             errorLogger.error('Failed to fetch bookmarked mentor IDs', error, { userId });
-            throw new Error(error.message);
+            throw new Error("Failed to load bookmarks. Please try again.");
         }
 
-        return data.map(({ mentor_id }) => mentor_id);
+        return (data ?? []).map(({ mentor_id }) => mentor_id);
     } catch (error) {
-        errorLogger.error('Error in getBookmarkedMentorIds action', error instanceof Error ? error : new Error(String(error)), { userId });
-        throw error;
+        errorLogger.error('Error in getBookmarkedMentorIds action', error instanceof Error ? error : new Error(String(error)));
+        throw error instanceof Error ? error : new Error("Failed to load bookmarks. Please try again.");
     }
 };

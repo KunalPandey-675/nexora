@@ -31,13 +31,14 @@ class ErrorLogger {
       timestamp: new Date().toISOString(),
     };
 
-    // In development, log to console for debugging
-    if (this.isDevelopment) {
+    // Always surface warnings/errors (including in production); keep noisy info logs dev-only.
+    const shouldLog = this.isDevelopment || level !== ErrorLevel.INFO;
+    if (shouldLog) {
       const logMethod = this.getConsoleMethod(level);
       logMethod(`[${level}] ${message}`, context || {}, error);
     }
 
-    // TODO: In production, send to error tracking service (e.g., Sentry)
+    // TODO: In production, also send errors to an error tracking service (e.g., Sentry)
     // Example: Sentry.captureException(error, { level: level.toLowerCase(), extra: context });
   }
 

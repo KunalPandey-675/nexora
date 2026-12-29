@@ -14,7 +14,7 @@ async function MentorGrid({ subject, topic }: { subject?: string | string[]; top
   const normalizedTopic = Array.isArray(topic) ? topic[0] : topic
   
   const mentors = await getAllMentors({ subject: normalizedSubject, topic: normalizedTopic })
-  const bookmarkedIds = userId ? await getBookmarkedMentorIds(userId) : []
+  const bookmarkedIds = userId ? await getBookmarkedMentorIds() : []
 
   return (
     <section className="mentors-grid animate-fade-in-up animate-delay-100">

@@ -96,7 +96,7 @@ Key highlights:
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org) v18 or later
+- [Node.js](https://nodejs.org) v20.9 or later
 - [npm](https://www.npmjs.com) / [yarn](https://yarnpkg.com) / [pnpm](https://pnpm.io)
 - A [Supabase](https://supabase.com) project
 - A [Clerk](https://clerk.com) application
@@ -119,22 +119,25 @@ Key highlights:
 
 ### Environment Variables
 
-Create a `.env.local` file in the root of the project and add the following variables:
+Copy `.env.example` to `.env.local` in the root of the project and fill in the values (see `.env.example` for details on obtaining each key):
 
 ```env
 # Clerk Authentication
 NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=your_clerk_publishable_key
 CLERK_SECRET_KEY=your_clerk_secret_key
 NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in
-NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
+NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/
+NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/
 
-# Supabase (using new Publishable Key infrastructure)
+# Supabase
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY=your_supabase_publishable_key
 
-# Vapi AI
-NEXT_PUBLIC_VAPI_WEB_TOKEN=your_vapi_web_token
+# Vapi AI (private server-only key - never prefix with NEXT_PUBLIC_)
+VAPI_API_KEY=your_vapi_private_api_key
 ```
+
+Additional documentation lives in [`docs/`](./docs/README.md).
 
 ### Running the App
 
@@ -187,17 +190,21 @@ nexora/
 │   └── ...
 ├── lib/
 │   ├── actions/
-│   │   └── mentor.actions.ts   # Server actions (Supabase)
-│   ├── supabase.ts             # Supabase client
-│   ├── vapi.sdk.ts             # Vapi AI SDK wrapper
-│   └── utils.ts
+│   │   ├── mentor.actions.ts   # Mentor/session/bookmark server actions (Supabase)
+│   │   └── voice.actions.ts    # Server-side Vapi web call creation
+│   ├── supabase.ts             # Supabase client (Clerk access token)
+│   ├── vapi.sdk.ts             # Browser Vapi SDK instance (joins server-created calls)
+│   ├── validation.ts           # Enums, id validation, input sanitizers
+│   ├── rateLimit.ts            # In-memory per-user/IP rate limiting
+│   ├── errorLogger.ts          # Logging utility
+│   └── utils.ts                # cn helper + Vapi assistant config
 ├── types/                      # Global TypeScript types
 ├── public/
 │   ├── images/                 # Static images (logo, etc.)
 │   └── icons/                  # SVG icons
 ├── constants/                  # App-wide constants
-├── middleware.ts               # Clerk auth middleware
-└── next.config.ts
+├── proxy.ts                    # Clerk middleware / protected routes
+└── next.config.ts              # Security headers + image config
 ```
 
 ---
@@ -208,7 +215,7 @@ nexora/
 |---|---|---|
 | `/` | Landing page with hero, stats, features, and pricing | No |
 | `/dashboard` | Personal dashboard with recent sessions | Yes |
-| `/mentor` | Full mentor library with subject/topic filtering | Yes |
+| `/mentor` | Full mentor library with subject/topic filtering | No |
 | `/mentor/[id]` | Live voice session with a specific AI mentor | Yes |
 | `/mentor/new-mentor` | Create and configure a new AI mentor | Yes |
 | `/profile` | View and manage your profile and mentors | Yes |

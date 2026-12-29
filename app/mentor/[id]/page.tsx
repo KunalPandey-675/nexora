@@ -10,13 +10,13 @@ interface MentorSessionPageProps {
 }
 
 async function MentorSessionContent({ id }: { id: string }) {
-  const mentor = await getMentor(id);
   const user = await currentUser();
+  if (!user) redirect('/sign-in');
+
+  const mentor = await getMentor(id);
+  if (!mentor) redirect('/mentor');
 
   const { name, subject, topic, duration } = mentor;
-
-  if (!user) redirect('/sign-in');
-  if (!name) redirect('/mentor')
 
   return (
     <main className="animate-fade-in-up">
