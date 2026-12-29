@@ -45,7 +45,7 @@ Key highlights:
 - **Conversational learning** — learn through natural voice dialogue powered by Vapi AI
 - **Custom mentors** — configure name, subject, topic, voice, teaching style, and session duration
 - **Session tracking** — pick up where you left off with full history
-- **Subscription tiers** — mentor creation limits enforced per plan via Clerk
+- **Subscription tiers** — Basic, Core Learner and Pro Learner with mentor, conversation and feature limits enforced per plan via Clerk
 
 ---
 
@@ -58,7 +58,7 @@ Key highlights:
 | **Mentor Library** | Browse all available mentors and filter by subject and topic |
 | **Bookmark Mentors** | Save your favourite mentors for quick access |
 | **Session History** | Track recently completed sessions from your dashboard |
-| **Subscription Plans** | Free and premium tiers with mentor creation limits |
+| **Subscription Plans** | Free and premium tiers with mentor, conversation and feature limits (see [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md#subscription-plans)) |
 | **User Profiles** | Manage your account, created mentors, and session history |
 | **Animated UI** | Smooth page transitions and animated stats powered by Framer Motion |
 

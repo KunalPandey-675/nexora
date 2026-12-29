@@ -2,14 +2,14 @@
  * Shared session rules (used by both server actions and client components).
  */
 
-/** How many times a user may take the same mentor. */
-export const MAX_PLAYS_PER_MENTOR = 2;
-
 /** A reserved session that never connects stops holding a slot after this. */
 export const RESERVATION_TTL_MS = 2 * 60 * 1000;
 
 /** Session statuses that consume one of the plays. */
 export const CONSUMED_SESSION_STATUSES = ['active', 'completed', 'expired'] as const;
+
+/** Window event fired after a session / mentor change that affects usage counters. */
+export const USAGE_CHANGED_EVENT = "nexora:usage-changed";
 
 export const MAX_TRANSCRIPT_MESSAGES = 600;
 export const MAX_TRANSCRIPT_MESSAGE_CHARS = 3000;
@@ -22,6 +22,11 @@ export type SessionStatus =
   | 'refunded'
   | 'expired'
   | 'legacy';
+
+/** Start of the current calendar month in UTC (quota resets on the 1st, 00:00 UTC). */
+export function getCalendarMonthStart(now: Date = new Date()): string {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+}
 
 /**
  * Counts how many plays of a mentor the given session rows use up.
@@ -43,8 +48,23 @@ export function countUsedSessions(
   }, 0);
 }
 
-export function remainingPlays(used: number): number {
-  return Math.max(0, MAX_PLAYS_PER_MENTOR - used);
+/** Counts consumed (or freshly reserved) sessions created on or after `sinceIso`. */
+export function countSessionsInMonth(
+  rows: { status: string; created_at?: string | null }[],
+  sinceIso: string,
+  now: number = Date.now()
+): number {
+  const since = Date.parse(sinceIso);
+  return rows.reduce((used, row) => {
+    if (!row.created_at) return used;
+    const created = Date.parse(row.created_at);
+    if (!Number.isFinite(created) || created < since) return used;
+    if ((CONSUMED_SESSION_STATUSES as readonly string[]).includes(row.status)) {
+      return used + 1;
+    }
+    if (row.status === 'reserved' && now - created < RESERVATION_TTL_MS) return used + 1;
+    return used;
+  }, 0);
 }
 
 export function formatClock(totalSeconds: number): string {

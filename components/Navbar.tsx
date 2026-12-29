@@ -3,6 +3,7 @@ import Link from 'next/link'
 import React, { useState, useEffect } from 'react'
 import Image from 'next/image'
 import NavItems from './NavItems'
+import NavbarUsage from './NavbarUsage'
 import { SignInButton, SignedIn, SignedOut, UserButton } from '@clerk/nextjs'
 
 const Navbar = () => {
@@ -30,7 +31,7 @@ const Navbar = () => {
                 </Link>
 
                 {/* Desktop Navigation */}
-                <div className='hidden md:flex items-center gap-8'>
+                <div className='hidden md:flex items-center gap-4 lg:gap-8'>
                     <NavItems />
                     <SignedOut>
                         <SignInButton mode="redirect">
@@ -38,7 +39,10 @@ const Navbar = () => {
                         </SignInButton>
                     </SignedOut>
                     <SignedIn>
-                        <UserButton />
+                        <div className='flex items-center gap-3'>
+                            <NavbarUsage className='hidden lg:inline-flex' />
+                            <UserButton />
+                        </div>
                     </SignedIn>
                 </div>
 
@@ -83,6 +87,7 @@ const Navbar = () => {
                         </SignInButton>
                     </SignedOut>
                     <SignedIn>
+                        <NavbarUsage className='self-start' />
                         <UserButton />
                     </SignedIn>
                 </div>

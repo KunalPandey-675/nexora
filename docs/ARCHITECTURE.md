@@ -73,17 +73,24 @@ independently so they are safe even if invoked directly.
 4. **Supabase** is accessed from the server with the publishable key plus a
    Clerk access token (`lib/supabase.ts`), so database authorization can also
    be enforced with row-level policies in Supabase.
-5. **Plan limits** are checked with Clerk `auth().has(...)` in
-   `hasMentorCapacity` inside `createMentor` (and for the UI via
-   `newMentorPermissions`). The page hiding the form is not the security
-   boundary.
+5. **Plan limits** are resolved from Clerk `auth().has(...)` in
+   `lib/planServer.ts` and `lib/plans.ts`, then enforced server-side in
+   `createMentor` (via `getMentorCapacityForUser`) and `startMentorSession`.
+   The UI only mirrors the limits.
 
 ### Plans
 
-- `pro_learner` -> unlimited mentors.
-- feature `3_mentor_limit` -> 3 mentors.
-- feature `10_mentor_limit` -> 10 mentors.
-- otherwise -> 0 mentors (upgrade required).
+| Tier | Mentors | Conversations | Features |
+|---|---|---|---|
+| Basic Plan | 2 | 3 / UTC calendar month, max 2 per mentor | AI session recaps |
+| Core Learner (`core_learner`, legacy `10_mentor_limit`) | 5 | Unlimited | Saved transcripts, inline quizzes, monthly report |
+| Pro Learner (`pro_learner`) | Unlimited | Unlimited | Full performance dashboard |
+
+Monthly conversations are counted in `lib/quotaServer.ts` from `session_history`
+rows in the current UTC month with statuses `active`/`completed`/`expired`
+(plus fresh `reserved` holds). `cancelled`, `refunded` and `legacy` rows do not
+consume quota. `getUsageSummary()` feeds the navbar counters; `getMonthlyReport`
+and `getPerformanceStats` gate the Core/Pro dashboard sections.
 
 ## Data model
 
@@ -148,12 +155,13 @@ Defined in `lib/actions/mentor.actions.ts` and `lib/actions/voice.actions.ts`.
 | `addToSessionHistory` | user | id format check | 20/min/user |
 | `getUserSessions` | user (own) | `limit` int 1-100 (default 10) | - |
 | `activateSession` / `cancelSession` / `completeSession` / `refundSession` | user (own) | id format check; ownership; transcript sanitized | refunds 5/day/user |
-| `getMentorRemainingPlays` / `getPastSessions` / `getSessionTranscript` | user (own) | id format check | - |
+| `getMentorAllowance` / `getPastSessions` / `getSessionTranscript` | user (own; transcript Core+) | id format check | - |
 | `submitSessionReview` | user (own, completed session) | rating 1-5, comment <= 500 | 10/min/user |
-| `getSessionSummary` / `getSessionQuiz` | user (own, cached) | id format check; Zod-validated AI output | 12/min/user |
+| `getSessionSummary` / `getSessionQuiz` | user (own, cached; quiz Core+) | id format check; Zod-validated AI output | 12/min/user |
+| `getMonthlyReport` / `getPerformanceStats` | user (Core+ / Pro) | - | - |
 | `getUserMentors` | user (own) | - | - |
 | `getUserPlan` | optional | - | - |
-| `newMentorPermissions` | user | - | - |
+| `newMentorPermissions` / `getUsageSummary` | user | - | - |
 | `addBookmark` / `removeBookmark` | user | id format check | 30/min/user |
 | `getBookmarkedMentors` / `getBookmarkedMentorIds` | user (own) | - | - |
 | `startMentorSession` | user | id format check; loads mentor server-side | 10/min/user |
@@ -171,16 +179,17 @@ Zod validation messages are returned for invalid user input.
    - loads `subject`, `topic`, `voice`, `style`, `duration` from `mentors` (client values are ignored);
    - maps legacy values to the allowed enums and sanitizes `topic`
      (strips braces/control characters, collapses whitespace, max 200 chars);
-   - enforces the per-user, per-mentor cap of 2 sessions: counts `active`/`completed`/`expired`
-     rows plus fresh `reserved` rows (a reservation holds a slot for 2 minutes, so failed
-     connections never use a play);
+   - enforces the Basic Plan quota (3 conversations per UTC calendar month across all
+     mentors, including max 2 per mentor): counts `active`/`completed`/`expired` rows plus
+     fresh `reserved` rows (a reservation holds a slot for 2 minutes, so failed
+     connections never use a credit). Core and Pro are unlimited;
    - inserts a `reserved` row and builds the assistant DTO with
      `configureAssistant(voice, style, duration)` from `lib/utils.ts`
      (voice config, tutor prompt with time-pacing rules, `maxDurationSeconds` hard cutoff);
    - POSTs `{ assistant, assistantOverrides: { variableValues: { subject, topic, style, duration }, clientMessages: ["transcript"], serverMessages: [] } }`
      to `https://api.vapi.ai/call/web` with `Authorization: Bearer VAPI_API_KEY`;
      releases the reservation if the call cannot be created;
-   - returns `{ ok: true, webCall, sessionId, remaining }` or `{ ok: false, error }`.
+   - returns `{ ok: true, webCall, sessionId, allowance }` or `{ ok: false, error, code }`.
 4. The browser calls `vapi.reconnect(webCall)` on the SDK instance from
    `lib/vapi.sdk.ts` (constructed with an empty token; it makes no API calls).
 5. The SDK emits events handled by `MentorComponent`:

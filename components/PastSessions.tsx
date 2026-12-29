@@ -7,6 +7,7 @@ import {
     History,
     ListChecks,
     Loader2,
+    Lock,
     RotateCcw,
     Sparkles,
     Star,
@@ -14,12 +15,15 @@ import {
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { getSessionQuiz, getSessionSummary, getSessionTranscript } from '@/lib/actions/session.actions';
+import UpgradeLock from '@/components/UpgradeLock';
 import { cn } from '@/lib/utils';
 
 interface PastSessionsProps {
     mentorName: string;
     sessions: PastSessionItem[];
     initialSessionId?: string;
+    canViewTranscript?: boolean;
+    canTakeQuiz?: boolean;
 }
 
 type TabId = 'summary' | 'transcript' | 'quiz';
@@ -45,7 +49,13 @@ function formatSpent(seconds: number | null) {
     return String(Math.max(1, Math.round(Number(seconds) / 60)));
 }
 
-const PastSessions = ({ mentorName, sessions, initialSessionId }: PastSessionsProps) => {
+const PastSessions = ({
+    mentorName,
+    sessions,
+    initialSessionId,
+    canViewTranscript = false,
+    canTakeQuiz = false,
+}: PastSessionsProps) => {
     const [openId, setOpenId] = useState<string | null>(() => {
         if (!initialSessionId) return null;
         return sessions.some((session) => session.id === initialSessionId) ? initialSessionId : null;
@@ -119,6 +129,8 @@ const PastSessions = ({ mentorName, sessions, initialSessionId }: PastSessionsPr
                     mentorName={mentorName}
                     sessionDate={openSession.created_at}
                     durationLabel={`${formatSpent(openSession.duration_seconds)} min session`}
+                    canViewTranscript={canViewTranscript}
+                    canTakeQuiz={canTakeQuiz}
                     onClose={() => setOpenId(null)}
                 />
             )}
@@ -131,14 +143,24 @@ interface SessionModalProps {
     mentorName: string;
     sessionDate: string;
     durationLabel: string;
+    canViewTranscript: boolean;
+    canTakeQuiz: boolean;
     onClose: () => void;
 }
 
-const SessionModal = ({ sessionId, mentorName, sessionDate, durationLabel, onClose }: SessionModalProps) => {
+const SessionModal = ({
+    sessionId,
+    mentorName,
+    sessionDate,
+    durationLabel,
+    canViewTranscript,
+    canTakeQuiz,
+    onClose,
+}: SessionModalProps) => {
     const [tab, setTab] = useState<TabId>('summary');
 
     const [transcript, setTranscript] = useState<SessionTranscriptMessage[] | null>(null);
-    const [transcriptLoading, setTranscriptLoading] = useState(true);
+    const [transcriptLoading, setTranscriptLoading] = useState(canViewTranscript);
     const [transcriptError, setTranscriptError] = useState<string | null>(null);
 
     const [summary, setSummary] = useState<SessionSummary | null>(null);
@@ -152,6 +174,7 @@ const SessionModal = ({ sessionId, mentorName, sessionDate, durationLabel, onClo
     const [submitted, setSubmitted] = useState(false);
 
     const loadTranscript = useCallback(async () => {
+        if (!canViewTranscript) return;
         setTranscriptLoading(true);
         setTranscriptError(null);
         try {
@@ -163,7 +186,7 @@ const SessionModal = ({ sessionId, mentorName, sessionDate, durationLabel, onClo
         } finally {
             setTranscriptLoading(false);
         }
-    }, [sessionId]);
+    }, [sessionId, canViewTranscript]);
 
     const loadSummary = useCallback(async () => {
         setSummaryLoading(true);
@@ -180,6 +203,7 @@ const SessionModal = ({ sessionId, mentorName, sessionDate, durationLabel, onClo
     }, [sessionId]);
 
     const loadQuiz = useCallback(async () => {
+        if (!canTakeQuiz) return;
         setQuizLoading(true);
         setQuizError(null);
         try {
@@ -196,7 +220,7 @@ const SessionModal = ({ sessionId, mentorName, sessionDate, durationLabel, onClo
         } finally {
             setQuizLoading(false);
         }
-    }, [sessionId]);
+    }, [sessionId, canTakeQuiz]);
 
     useEffect(() => {
         // Kicks off the initial loads; state updates happen when the promises settle.
@@ -207,7 +231,7 @@ const SessionModal = ({ sessionId, mentorName, sessionDate, durationLabel, onClo
 
     const selectTab = (next: TabId) => {
         setTab(next);
-        if (next === 'quiz' && !quiz && !quizLoading && !quizError) {
+        if (next === 'quiz' && canTakeQuiz && !quiz && !quizLoading && !quizError) {
             void loadQuiz();
         }
     };
@@ -228,54 +252,73 @@ const SessionModal = ({ sessionId, mentorName, sessionDate, durationLabel, onClo
                         </DialogDescription>
                     </DialogHeader>
                     <div className="mt-4 flex gap-1" role="tablist" aria-label="Session details">
-                        {TABS.map(({ id, label, icon: Icon }) => (
-                            <button
-                                key={id}
-                                type="button"
-                                role="tab"
-                                aria-selected={tab === id}
-                                onClick={() => selectTab(id)}
-                                className={cn(
-                                    '-mb-px flex cursor-pointer items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-sm font-semibold transition-colors sm:px-4',
-                                    tab === id
-                                        ? 'border-cta text-text-primary'
-                                        : 'border-transparent text-text-tertiary hover:text-text-secondary'
-                                )}
-                            >
-                                <Icon className="size-4" />
-                                {label}
-                            </button>
-                        ))}
+                        {TABS.map(({ id, label, icon: Icon }) => {
+                            const locked =
+                                (id === 'transcript' && !canViewTranscript) || (id === 'quiz' && !canTakeQuiz);
+                            return (
+                                <button
+                                    key={id}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={tab === id}
+                                    onClick={() => selectTab(id)}
+                                    className={cn(
+                                        '-mb-px flex cursor-pointer items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-sm font-semibold transition-colors sm:px-4',
+                                        tab === id
+                                            ? 'border-cta text-text-primary'
+                                            : 'border-transparent text-text-tertiary hover:text-text-secondary'
+                                    )}
+                                >
+                                    <Icon className="size-4" />
+                                    {label}
+                                    {locked && <Lock className="size-3 text-text-tertiary" aria-label="Upgrade required" />}
+                                </button>
+                            );
+                        })}
                     </div>
                 </div>
 
                 <div className="max-h-[62vh] flex-1 overflow-y-auto px-5 py-5 sm:px-6">
-                    {tab === 'transcript' && (
-                        <TranscriptTab
-                            messages={transcript}
-                            loading={transcriptLoading}
-                            error={transcriptError}
-                            mentorName={mentorName}
-                            onRetry={loadTranscript}
-                        />
-                    )}
+                    {tab === 'transcript' &&
+                        (canViewTranscript ? (
+                            <TranscriptTab
+                                messages={transcript}
+                                loading={transcriptLoading}
+                                error={transcriptError}
+                                mentorName={mentorName}
+                                onRetry={loadTranscript}
+                            />
+                        ) : (
+                            <UpgradeLock
+                                tier="core"
+                                title="Save Conversation History"
+                                description="Upgrade to Core Learner to save and revisit the full transcript of every session."
+                            />
+                        ))}
                     {tab === 'summary' && (
                         <SummaryTab summary={summary} loading={summaryLoading} error={summaryError} onRetry={loadSummary} />
                     )}
-                    {tab === 'quiz' && (
-                        <QuizTab
-                            quiz={quiz}
-                            loading={quizLoading}
-                            error={quizError}
-                            onRetry={loadQuiz}
-                            answers={answers}
-                            setAnswers={setAnswers}
-                            submitted={submitted}
-                            setSubmitted={setSubmitted}
-                            answeredCount={answeredCount}
-                            score={score}
-                        />
-                    )}
+                    {tab === 'quiz' &&
+                        (canTakeQuiz ? (
+                            <QuizTab
+                                quiz={quiz}
+                                loading={quizLoading}
+                                error={quizError}
+                                onRetry={loadQuiz}
+                                answers={answers}
+                                setAnswers={setAnswers}
+                                submitted={submitted}
+                                setSubmitted={setSubmitted}
+                                answeredCount={answeredCount}
+                                score={score}
+                            />
+                        ) : (
+                            <UpgradeLock
+                                tier="core"
+                                title="AI Quizzes & Recaps"
+                                description="Upgrade to Core Learner to unlock inline 5-question quizzes for every past session."
+                            />
+                        ))}
                 </div>
             </DialogContent>
         </Dialog>

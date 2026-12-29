@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea";
 import { createMentor } from "@/lib/actions/mentor.actions"
+import { USAGE_CHANGED_EVENT } from "@/lib/sessionConfig"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
 import { toast } from "sonner"
@@ -67,6 +68,7 @@ const MentorForm = () => {
     try {
       const mentor = await createMentor(data);
       if(mentor){
+        window.dispatchEvent(new Event(USAGE_CHANGED_EVENT))
         toast.success("Mentor created successfully! Redirecting...")
         setTimeout(() => {
           router.push(`/mentor/${mentor.id}`)
@@ -76,7 +78,7 @@ const MentorForm = () => {
         setIsSubmitting(false)
       }
     } catch (error) {
-      toast.error("Something went wrong. Please try again.")
+      toast.error(error instanceof Error ? error.message : "Something went wrong. Please try again.")
       setIsSubmitting(false)
     }
   }

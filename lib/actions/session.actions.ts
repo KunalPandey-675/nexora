@@ -7,12 +7,12 @@ import { errorLogger } from "../errorLogger";
 import { checkRateLimit } from "../rateLimit";
 import { IdSchema } from "../validation";
 import {
-    MAX_PLAYS_PER_MENTOR,
     MAX_TRANSCRIPT_MESSAGE_CHARS,
     MAX_TRANSCRIPT_MESSAGES,
-    countUsedSessions,
-    remainingPlays,
 } from "../sessionConfig";
+import { BASIC_MONTHLY_CONVERSATIONS, MAX_PLAYS_PER_MENTOR, PLANS, buildSessionAllowance } from "../plans";
+import { getCurrentPlan } from "../planServer";
+import { getAllowanceForMentor } from "../quotaServer";
 import { generateJson } from "../openrouter";
 
 type SupabaseClient = ReturnType<typeof createSupabaseClient>;
@@ -45,15 +45,13 @@ const loadOwnedSession = async (supabase: SupabaseClient, sessionId: string, use
     return (data as OwnedSession | null) ?? null;
 };
 
-const remainingForMentor = async (supabase: SupabaseClient, userId: string, mentorId: string): Promise<number> => {
-    const { data, error } = await supabase
-        .from("session_history")
-        .select("status, created_at")
-        .eq("user_id", userId)
-        .eq("mentor_id", mentorId)
-        .in("status", ["reserved", "active", "completed", "expired"]);
-    if (error) throw error;
-    return remainingPlays(countUsedSessions(data ?? []));
+const allowanceForMentor = async (
+    supabase: SupabaseClient,
+    userId: string,
+    mentorId: string
+): Promise<SessionAllowance> => {
+    const plan = await getCurrentPlan();
+    return getAllowanceForMentor(supabase, userId, mentorId, plan);
 };
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -76,7 +74,7 @@ export const activateSession = async (sessionId: string): Promise<ActivateSessio
         if (!session) return { ok: false, error: "Session not found." };
 
         const now = new Date();
-        const remaining = await remainingForMentor(supabase, userId, session.mentor_id);
+        const allowance = await allowanceForMentor(supabase, userId, session.mentor_id);
 
         // Idempotent: the call already started (e.g. duplicate event).
         if (session.status === "active" && session.expires_at) {
@@ -85,7 +83,7 @@ export const activateSession = async (sessionId: string): Promise<ActivateSessio
                 expiresAt: session.expires_at,
                 serverNow: now.toISOString(),
                 durationSeconds: Number(session.planned_seconds) > 0 ? Number(session.planned_seconds) : 600,
-                remaining,
+                allowance,
             };
         }
 
@@ -109,7 +107,7 @@ export const activateSession = async (sessionId: string): Promise<ActivateSessio
             expiresAt: expiresAt.toISOString(),
             serverNow: now.toISOString(),
             durationSeconds: plannedSeconds,
-            remaining,
+            allowance,
         };
     } catch (error) {
         errorLogger.error("Error in activateSession", new Error(errorMessage(error)), { sessionId });
@@ -141,7 +139,7 @@ export const cancelSession = async (sessionId: string): Promise<SessionActionRes
             return { ok: false, error: "This session has already started and can't be cancelled." };
         }
 
-        return { ok: true, remaining: await remainingForMentor(supabase, userId, session.mentor_id) };
+        return { ok: true, allowance: await allowanceForMentor(supabase, userId, session.mentor_id) };
     } catch (error) {
         errorLogger.error("Error in cancelSession", new Error(errorMessage(error)), { sessionId });
         return { ok: false, error: "Unable to update the session. Please try again." };
@@ -162,7 +160,7 @@ export const refundSession = async (sessionId: string): Promise<SessionActionRes
         if (!session) return { ok: false, error: "Session not found." };
 
         if (session.status === "refunded" || session.status === "cancelled") {
-            return { ok: true, remaining: await remainingForMentor(supabase, userId, session.mentor_id) };
+            return { ok: true, allowance: await allowanceForMentor(supabase, userId, session.mentor_id) };
         }
 
         if (session.status !== "active" && session.status !== "completed") {
@@ -172,7 +170,7 @@ export const refundSession = async (sessionId: string): Promise<SessionActionRes
         // Anti-abuse: only a handful of refunds per user per day.
         if (!checkRateLimit(`sessionRefund:${userId}`, 5, 24 * 60 * 60 * 1000)) {
             errorLogger.warn("Session refund limit reached", { userId, sessionId: session.id });
-            return { ok: true, remaining: await remainingForMentor(supabase, userId, session.mentor_id) };
+            return { ok: true, allowance: await allowanceForMentor(supabase, userId, session.mentor_id) };
         }
 
         const now = new Date();
@@ -192,7 +190,7 @@ export const refundSession = async (sessionId: string): Promise<SessionActionRes
 
         if (error) throw error;
 
-        return { ok: true, remaining: await remainingForMentor(supabase, userId, session.mentor_id) };
+        return { ok: true, allowance: await allowanceForMentor(supabase, userId, session.mentor_id) };
     } catch (error) {
         errorLogger.error("Error in refundSession", new Error(errorMessage(error)), { sessionId });
         return { ok: false, error: "Unable to update the session. Please try again." };
@@ -213,7 +211,7 @@ export const completeSession = async (sessionId: string, transcript: unknown): P
         if (!session) return { ok: false, error: "Session not found." };
 
         if (session.status === "completed") {
-            return { ok: true, remaining: await remainingForMentor(supabase, userId, session.mentor_id) };
+            return { ok: true, allowance: await allowanceForMentor(supabase, userId, session.mentor_id) };
         }
 
         if (session.status !== "active" && session.status !== "reserved") {
@@ -239,7 +237,7 @@ export const completeSession = async (sessionId: string, transcript: unknown): P
 
         if (error) throw error;
 
-        return { ok: true, remaining: await remainingForMentor(supabase, userId, session.mentor_id) };
+        return { ok: true, allowance: await allowanceForMentor(supabase, userId, session.mentor_id) };
     } catch (error) {
         errorLogger.error("Error in completeSession", new Error(errorMessage(error)), { sessionId });
         return { ok: false, error: "Unable to save this session. Please try again." };
@@ -267,20 +265,30 @@ const sanitizeTranscript = (raw: unknown): SessionTranscriptMessage[] => {
 // Reads used by the mentor page / history
 // ---------------------------------------------------------------------------
 
-/** Remaining plays for the signed-in user on a mentor (0 if signed out / invalid). */
-export const getMentorRemainingPlays = async (mentorId: string): Promise<number> => {
+/** Plan-aware conversation allowance for the signed-in user on a mentor. */
+export const getMentorAllowance = async (mentorId: string): Promise<SessionAllowance> => {
+    const signedOut: SessionAllowance = {
+        tier: "basic",
+        planName: PLANS.basic.name,
+        unlimited: false,
+        monthlyLimit: BASIC_MONTHLY_CONVERSATIONS,
+        monthlyRemaining: 0,
+        perMentorLimit: MAX_PLAYS_PER_MENTOR,
+        perMentorRemaining: 0,
+    };
+
     try {
         const { userId } = await auth();
-        if (!userId) return 0;
+        if (!userId) return signedOut;
 
         const parsed = IdSchema.safeParse(mentorId);
-        if (!parsed.success) return 0;
+        if (!parsed.success) return signedOut;
 
         const supabase = createSupabaseClient();
-        return await remainingForMentor(supabase, userId, parsed.data);
+        return await allowanceForMentor(supabase, userId, parsed.data);
     } catch (error) {
-        errorLogger.error("Error in getMentorRemainingPlays", new Error(errorMessage(error)), { mentorId });
-        return MAX_PLAYS_PER_MENTOR;
+        errorLogger.error("Error in getMentorAllowance", new Error(errorMessage(error)), { mentorId });
+        return buildSessionAllowance(PLANS.basic, [], mentorId);
     }
 };
 
@@ -335,13 +343,22 @@ export const getPastSessions = async (mentorId: string): Promise<PastSessionItem
     }
 };
 
-/** Transcript of one of the signed-in user's own sessions. */
+/** Transcript of one of the signed-in user's own sessions (Core Learner+). */
 export const getSessionTranscript = async (
     sessionId: string
-): Promise<{ ok: true; messages: SessionTranscriptMessage[] } | { ok: false; error: string }> => {
+): Promise<SessionTranscriptResult> => {
     try {
         const { userId } = await auth();
         if (!userId) return { ok: false, error: "You must be signed in." };
+
+        const plan = await getCurrentPlan();
+        if (!plan.features.saveHistory) {
+            return {
+                ok: false,
+                code: "upgrade_required",
+                error: "Upgrade to Core Learner to save and revisit full conversation history.",
+            };
+        }
 
         const parsed = IdSchema.safeParse(sessionId);
         if (!parsed.success) return { ok: false, error: "Invalid session." };
@@ -604,11 +621,20 @@ export const getSessionSummary = async (sessionId: string): Promise<AiResult<Ses
     }
 };
 
-/** Returns the cached 5-question quiz for a session, generating it on the first call. */
+/** Returns the cached 5-question quiz for a session, generating it on the first call (Core Learner+). */
 export const getSessionQuiz = async (sessionId: string): Promise<AiResult<SessionQuiz>> => {
     try {
         const { userId } = await auth();
         if (!userId) return { ok: false, error: "You must be signed in." };
+
+        const plan = await getCurrentPlan();
+        if (!plan.features.inlineQuiz) {
+            return {
+                ok: false,
+                code: "upgrade_required",
+                error: "Upgrade to Core Learner to unlock AI quizzes for your sessions.",
+            };
+        }
 
         const parsed = IdSchema.safeParse(sessionId);
         if (!parsed.success) return { ok: false, error: "Invalid session." };

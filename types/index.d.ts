@@ -103,16 +103,75 @@ interface VapiWebCallResponse {
 }
 
 type StartMentorSessionResult =
-  | { ok: true; webCall: VapiWebCallInfo; sessionId: string; remaining: number }
-  | { ok: false; error: string };
+  | { ok: true; webCall: VapiWebCallInfo; sessionId: string; allowance: SessionAllowance }
+  | { ok: false; error: string; code?: 'monthly_limit' | 'mentor_limit' };
 
 type SessionActionResult =
-  | { ok: true; remaining: number }
+  | { ok: true; allowance: SessionAllowance }
   | { ok: false; error: string };
 
 type ActivateSessionResult =
-  | { ok: true; expiresAt: string; serverNow: string; durationSeconds: number; remaining: number }
+  | { ok: true; expiresAt: string; serverNow: string; durationSeconds: number; allowance: SessionAllowance }
   | { ok: false; error: string };
+
+type SessionAllowance = {
+  tier: 'basic' | 'core' | 'pro';
+  planName: string;
+  unlimited: boolean;
+  monthlyLimit: number | null;
+  monthlyRemaining: number | null;
+  perMentorLimit: number | null;
+  perMentorRemaining: number | null;
+};
+
+type UsageSummary = {
+  tier: 'basic' | 'core' | 'pro';
+  planName: string;
+  mentorLimit: number | null;
+  mentorsUsed: number;
+  mentorsRemaining: number | null;
+  conversationLimit: number | null;
+  conversationsUsed: number;
+  conversationsRemaining: number | null;
+};
+
+type MentorCapacityInfo = {
+  tier: 'basic' | 'core' | 'pro';
+  planName: string;
+  mentorLimit: number | null;
+  mentorsUsed: number;
+  remaining: number | null;
+  canCreate: boolean;
+};
+
+type MonthlyReportResult =
+  | { ok: true; data: MonthlyReport }
+  | { ok: false; error: string; code?: 'upgrade_required' };
+
+type PerformanceStatsResult =
+  | { ok: true; data: PerformanceStats }
+  | { ok: false; error: string; code?: 'upgrade_required' };
+
+type MonthlyReport = {
+  monthLabel: string;
+  conversations: number;
+  minutes: number;
+  activeDays: number;
+  uniqueMentors: number;
+  averageMinutes: number;
+  topMentor: { name: string; sessions: number } | null;
+  averageRating: number | null;
+};
+
+type PerformanceStats = {
+  totalConversations: number;
+  totalMinutes: number;
+  activeDaysThisMonth: number;
+  currentStreakDays: number;
+  mentorsUsed: number;
+  sessionsBySubject: { subject: string; sessions: number }[];
+  averageRating: number | null;
+};
 
 type SessionTranscriptMessage = {
   role: "user" | "assistant";
@@ -139,7 +198,11 @@ interface SessionQuiz {
 
 type AiResult<T> =
   | { ok: true; data: T; cached: boolean }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code?: 'upgrade_required' };
+
+type SessionTranscriptResult =
+  | { ok: true; messages: SessionTranscriptMessage[] }
+  | { ok: false; error: string; code?: 'upgrade_required' };
 
 interface PastSessionItem {
   id: string;
@@ -176,5 +239,5 @@ interface MentorComponentProps {
   voice: string;
   style: string;
   duration: number;
-  remainingPlays: number;
+  allowance: SessionAllowance;
 }
