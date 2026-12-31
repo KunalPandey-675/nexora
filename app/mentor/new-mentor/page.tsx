@@ -5,6 +5,14 @@ import { auth } from '@clerk/nextjs/server'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import React from 'react'
+import type { Metadata } from 'next'
+import { NOINDEX_ROBOTS } from '@/lib/site'
+
+// Signed-in view; never indexed.
+export const metadata: Metadata = {
+  title: 'Create an AI Mentor',
+  robots: NOINDEX_ROBOTS,
+}
 
 const page = async () => {
   const { userId } = await auth()

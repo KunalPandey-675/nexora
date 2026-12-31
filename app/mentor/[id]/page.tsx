@@ -9,6 +9,14 @@ import { Suspense } from "react";
 import { MentorSessionSkeleton } from "@/components/skeletons";
 import { Play, Star, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
+import type { Metadata } from "next";
+import { NOINDEX_ROBOTS } from "@/lib/site";
+
+// Signed-in session view; never indexed.
+export const metadata: Metadata = {
+  title: "Mentor Session",
+  robots: NOINDEX_ROBOTS,
+};
 
 interface MentorSessionPageProps {
   params: Promise<{ id: string }>;

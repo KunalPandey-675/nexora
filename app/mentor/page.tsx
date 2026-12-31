@@ -5,6 +5,33 @@ import { getAllMentors, getBookmarkedMentorIds } from "@/lib/actions/mentor.acti
 import { auth } from "@clerk/nextjs/server"
 import { Suspense } from "react"
 import { MentorLibrarySkeleton } from "@/components/skeletons"
+import type { Metadata } from "next"
+import { SITE_NAME } from "@/lib/site"
+
+const title = "AI Mentor Library — Browse AI Mentors by Subject"
+const description =
+  "Browse the Nexora mentor library to find AI mentors for coding, math, science, and more. Start a natural conversation and learn at your own pace."
+
+export const metadata: Metadata = {
+  title,
+  description,
+  alternates: {
+    canonical: "/mentor",
+  },
+  openGraph: {
+    type: "website",
+    url: "/mentor",
+    siteName: SITE_NAME,
+    title,
+    description,
+    locale: "en_US",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title,
+    description,
+  },
+}
 
 async function MentorGrid({ subject, topic }: { subject?: string | string[]; topic?: string | string[] }) {
   const { userId } = await auth()

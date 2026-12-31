@@ -25,9 +25,9 @@ const Navbar = () => {
             <nav className={`navbar transition-all duration-300 ${scrolled ? 'shadow-[0_1px_3px_rgba(0,0,0,0.06)]' : ''}`}>
                 <Link href='/' className='gap-2 flex items-center group'>
                     <div className='flex items-center gap-2.5 cursor-pointer'>
-                        <Image src="/images/nexora.png" alt=" logo" width={46} height={22} className="transition-transform duration-300 group-hover:scale-105" />
+                        <Image src="/images/nexora.png" alt="Nexora logo" width={46} height={22} className="transition-transform duration-300 group-hover:scale-105" />
                     </div>
-                    <h2 className='text-xl font-bold tracking-tight text-text-primary'>Nexora</h2>
+                    <span className='text-xl font-bold tracking-tight text-text-primary'>Nexora</span>
                 </Link>
 
                 {/* Desktop Navigation */}

@@ -16,6 +16,14 @@ import Link from "next/link"
 import { redirect } from "next/navigation"
 import { Suspense } from "react"
 import { DashboardSectionSkeleton } from "@/components/skeletons"
+import type { Metadata } from "next"
+import { NOINDEX_ROBOTS } from "@/lib/site"
+
+// Signed-in view; never indexed.
+export const metadata: Metadata = {
+  title: "Profile",
+  robots: NOINDEX_ROBOTS,
+}
 
 async function ProfileContent() {
   const user = await currentUser()

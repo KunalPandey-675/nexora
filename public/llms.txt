@@ -1,0 +1,28 @@
+# Nexora
+
+> Nexora is an AI voice mentor platform for real-time learning. Learners create personalized AI mentors, talk with them through natural voice conversations, and track their progress over time.
+
+## Key pages
+
+- [Home](https://nexora-phi-six.vercel.app/): Product overview, features, demo video, and pricing.
+- [Mentor Library](https://nexora-phi-six.vercel.app/mentor): Browse public AI mentors by subject and topic.
+- [Pricing](https://nexora-phi-six.vercel.app/#pricing): Free and paid plans for creating and using AI mentors.
+
+## What Nexora does
+
+- **Voice-first AI mentors**: Learners talk naturally with AI mentors instead of following rigid lessons.
+- **Custom mentors**: Users can create mentors with specific expertise, teaching styles, and personalities.
+- **Mentor library**: A browsable catalog of ready-made AI mentors across subjects.
+- **Progress tracking**: A dashboard summarizes sessions, strengths, and areas to revisit.
+- **Session insights**: Past conversations can be reviewed, summarized, and turned into quizzes.
+
+## Product details
+
+- Platform: Web application (Next.js).
+- Language: English.
+- Sign-in and subscription management are handled securely; private learning pages are not intended for indexing.
+
+## Contact
+
+- Website: https://nexora-phi-six.vercel.app/
+- Location: San Francisco, CA

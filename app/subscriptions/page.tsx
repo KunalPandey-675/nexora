@@ -1,5 +1,13 @@
 import React from 'react'
 import { PricingTable } from '@clerk/nextjs'
+import type { Metadata } from 'next'
+import { NOINDEX_ROBOTS } from '@/lib/site'
+
+// Behind auth (see proxy.ts): keep out of search indexes.
+export const metadata: Metadata = {
+  title: 'Pricing & Plans',
+  robots: NOINDEX_ROBOTS,
+}
 
 const page = () => {
   return (
