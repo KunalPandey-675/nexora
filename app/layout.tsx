@@ -5,12 +5,17 @@ import "./globals.css";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { Toaster } from "@/components/ui/sonner";
+import { Analytics } from "@vercel/analytics/next";
+import JsonLd from "@/components/JsonLd";
+import { siteGraphSchema } from "@/lib/schema";
 import {
   SITE_DESCRIPTION,
   SITE_NAME,
   SITE_TITLE,
   SITE_URL,
 } from "@/lib/site";
+
+const googleSiteVerification = process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION;
 
 const bricolage = Bricolage_Grotesque({
   variable: "--font-bricolage",
@@ -55,6 +60,9 @@ export const metadata: Metadata = {
       follow: true,
     },
   },
+  ...(googleSiteVerification
+    ? { verification: { google: googleSiteVerification } }
+    : {}),
 };
 
 export default function RootLayout({
@@ -66,10 +74,12 @@ export default function RootLayout({
     <ClerkProvider appearance={{ variables: { colorPrimary: '#4a6fa5' } }}>
       <html lang="en">
         <body className={`${bricolage.variable} antialiased selection:bg-accent-blue/20 selection:text-cta`}>
+          <JsonLd data={siteGraphSchema} />
           <Navbar />
           {children}
           <Footer />
           <Toaster />
+          <Analytics />
         </body>
       </html>
     </ClerkProvider>

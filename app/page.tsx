@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import LandingPage from "@/components/landing/LandingPage";
+import JsonLd from "@/components/JsonLd";
+import { FAQ_ITEMS } from "@/lib/faq";
+import { faqSchema, softwareApplicationSchema } from "@/lib/schema";
 import { SITE_DESCRIPTION, SITE_NAME, SITE_TITLE } from "@/lib/site";
 
 export const metadata: Metadata = {
@@ -26,5 +29,11 @@ export const metadata: Metadata = {
 };
 
 export default function Page() {
-  return <LandingPage />;
+  return (
+    <>
+      <JsonLd data={softwareApplicationSchema} />
+      <JsonLd data={faqSchema(FAQ_ITEMS)} />
+      <LandingPage />
+    </>
+  );
 }

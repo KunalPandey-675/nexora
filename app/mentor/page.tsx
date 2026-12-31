@@ -7,6 +7,8 @@ import { Suspense } from "react"
 import { MentorLibrarySkeleton } from "@/components/skeletons"
 import type { Metadata } from "next"
 import { SITE_NAME } from "@/lib/site"
+import JsonLd from "@/components/JsonLd"
+import { breadcrumbSchema } from "@/lib/schema"
 
 const title = "AI Mentor Library — Browse AI Mentors by Subject"
 const description =
@@ -59,6 +61,12 @@ const MentorsLibrary = async ({ searchParams }: SearchParams) => {
 
   return (
     <div>
+      <JsonLd
+        data={breadcrumbSchema([
+          { name: "Home", path: "/" },
+          { name: "Mentor Library", path: "/mentor" },
+        ])}
+      />
       <main>
         <section className="flex justify-between gap-4 max-sm:flex-col animate-fade-in">
           <div>
