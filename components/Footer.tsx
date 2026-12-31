@@ -6,8 +6,7 @@ import EmailLink from "@/components/EmailLink";
 const Footer = () => {
   const currentYear = new Date().getFullYear();
 
-  // Only link to routes that exist. Re-add Docs, Blog, Legal, etc. once those
-  // pages actually ship so crawlers never hit 404s from the footer.
+  // Only link to routes that actually exist so crawlers never hit 404s.
   const productLinks = [
     { name: "Features", href: "/#features" },
     { name: "How It Works", href: "/#how-it-works" },
@@ -18,6 +17,13 @@ const Footer = () => {
   const exploreLinks = [
     { name: "Create a Mentor", href: "/mentor/new-mentor" },
     { name: "Dashboard", href: "/dashboard" },
+    { name: "About", href: "/about" },
+    { name: "Contact", href: "/contact" },
+  ];
+
+  const legalLinks = [
+    { name: "Privacy Policy", href: "/privacy" },
+    { name: "Terms of Service", href: "/terms" },
   ];
 
   return (
@@ -94,7 +100,16 @@ const Footer = () => {
             </p>
 
             {/* Additional Links */}
-            <div className="flex items-center gap-5 text-xs">
+            <div className="flex flex-wrap items-center gap-5 text-xs">
+              {legalLinks.map((link) => (
+                <Link
+                  key={link.name}
+                  href={link.href}
+                  className="text-text-tertiary hover:text-text-primary transition-colors duration-200"
+                >
+                  {link.name}
+                </Link>
+              ))}
               <a href="/sitemap.xml" className="text-text-tertiary hover:text-text-primary transition-colors duration-200">
                 Sitemap
               </a>

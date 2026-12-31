@@ -6,6 +6,7 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { Toaster } from "@/components/ui/sonner";
 import { Analytics } from "@vercel/analytics/next";
+import { SpeedInsights } from "@vercel/speed-insights/next";
 import JsonLd from "@/components/JsonLd";
 import { siteGraphSchema } from "@/lib/schema";
 import {
@@ -80,6 +81,7 @@ export default function RootLayout({
           <Footer />
           <Toaster />
           <Analytics />
+          <SpeedInsights />
         </body>
       </html>
     </ClerkProvider>
