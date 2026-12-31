@@ -8,6 +8,14 @@ import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { DashboardSectionSkeleton } from "@/components/skeletons";
 import { CalendarDays, Clock, Flame, MessageSquare, Star, TrendingUp, Users } from "lucide-react";
+import type { Metadata } from "next";
+import { NOINDEX_ROBOTS } from "@/lib/site";
+
+// Signed-in view; never indexed.
+export const metadata: Metadata = {
+  title: "Dashboard",
+  robots: NOINDEX_ROBOTS,
+};
 
 async function RecentSessionsSection() {
   const recentSessions = await getUserSessions(10);

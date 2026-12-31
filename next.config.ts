@@ -13,7 +13,9 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   images: {
     remotePatterns: [
-      { hostname: 'img.clerk.com' }
+      { hostname: 'img.clerk.com' },
+      // Video thumbnails for the click-to-play YouTube facade on the landing page.
+      { protocol: 'https', hostname: 'i.ytimg.com' },
     ]
   },
   async headers() {

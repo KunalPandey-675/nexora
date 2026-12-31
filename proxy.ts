@@ -11,8 +11,15 @@ const isProtectedRoute = createRouteMatcher([
   "/mentor/:id",
 ]);
 
+// Public generated metadata images under /mentor, otherwise swallowed by the
+// protected /mentor/:id matcher above.
+const isPublicMetadataImage = createRouteMatcher([
+  "/mentor/opengraph-image",
+  "/mentor/twitter-image",
+]);
+
 export default clerkMiddleware(async (auth, req) => {
-  if (isProtectedRoute(req)) {
+  if (isProtectedRoute(req) && !isPublicMetadataImage(req)) {
     await auth.protect();
   }
 });
